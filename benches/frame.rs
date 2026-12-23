@@ -1,0 +1,79 @@
+//! Whole frames: recording, drawing, submitting and waiting until the picture is done. On Linux
+//! without a GPU this measures Mesa's software renderer, so compare only runs on one machine.
+
+#[path = "common.rs"]
+mod common;
+
+use common::{bodies, font, record_bodies, record_menu, sheet, show, SCREEN};
+use divan::Bencher;
+use oxirea::prelude::*;
+use oxirea::testkit::Stage;
+
+fn main() {
+    divan::main();
+}
+
+fn stage() -> (Stage, Region) {
+    let mut stage = Stage::new(SCREEN.x, SCREEN.y).unwrap();
+    let sheet = sheet(&mut stage);
+    (stage, sheet)
+}
+
+/// Everything moves.
+#[divan::bench(args = [1_000, 10_000])]
+fn swarm(bencher: Bencher, count: usize) {
+    let (mut stage, sheet) = stage();
+    let mut bodies = bodies(count);
+    let mut scene = Scene::new();
+    bencher.bench_local(|| {
+        for body in &mut bodies {
+            body.angle += 0.01;
+        }
+        scene.clear();
+        record_bodies(&mut scene, sheet, &bodies);
+        show(&mut stage, &scene);
+        stage.finish();
+    });
+}
+
+/// A menu that nobody touches, recorded again every frame.
+#[divan::bench]
+fn resting_menu(bencher: Bencher) {
+    let (mut stage, sheet) = stage();
+    let (font, touch, mut scene) = (font(), Touch::default(), Scene::default());
+    bencher.bench_local(|| {
+        scene.clear();
+        record_menu(&mut scene, &touch, &font, sheet);
+        show(&mut stage, &scene);
+        stage.finish();
+    });
+}
+
+/// The same menu with a finger sliding over it.
+#[divan::bench]
+fn touched_menu(bencher: Bencher) {
+    let (mut stage, sheet) = stage();
+    let (font, mut touch, mut scene) = (font(), Touch::default(), Scene::default());
+    let mut step = 0;
+    bencher.bench_local(|| {
+        step = (step + 1) % 40;
+        let at = vec2(
+            100.0 + 300.0 * (step % 4) as f32,
+            100.0 + 48.0 * (step / 4) as f32,
+        );
+        stage
+            .finger(PointerPhase::Down, at)
+            .finger(PointerPhase::Cancel, at);
+        stage.mouse(PointerPhase::Hover, at);
+        stage.frame(1.0 / 60.0, &mut |frame| {
+            touch.update(frame.input, frame.time);
+            touch.consume();
+            scene.clear();
+            record_menu(&mut scene, &touch, &font, sheet);
+            let camera = frame.screen.camera();
+            touch.draw(&mut frame.graphics.window(Color::BLACK), &scene, camera);
+            Flow::Continue
+        });
+        stage.finish();
+    });
+}

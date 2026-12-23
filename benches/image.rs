@@ -1,0 +1,63 @@
+//! Making pictures: painting them in code and packing them for the GPU.
+
+use divan::counter::BytesCount;
+use divan::{black_box, Bencher};
+use oxirea::prelude::*;
+
+fn main() {
+    divan::main();
+}
+
+const EDGE: u32 = 256;
+
+fn pixels() -> BytesCount {
+    BytesCount::new(EDGE * EDGE * 4)
+}
+
+/// A button like Zwirn's: rounded, lit from the upper left, with a soft rim.
+#[divan::bench]
+fn painted_button(bencher: Bencher) {
+    let (light, dark) = (Color::hex(0x5B8DEF), Color::hex(0x1B3A7A));
+    bencher.counter(pixels()).bench_local(|| {
+        Image::painted(EDGE, EDGE, |at| {
+            let from_middle = at - EDGE as f32 / 2.0;
+            let edge = 120.0 - from_middle.length();
+            let shade = 0.5 + from_middle.dot(vec2(0.6, 0.8)) / 240.0;
+            black_box(light).mix(dark, shade).faded(edge)
+        })
+    });
+}
+
+#[divan::bench]
+fn mixed_colors(bencher: Bencher) {
+    let (from, to) = (Color::hex(0x5B8DEF), Color::rgba(27, 58, 122, 90));
+    bencher.counter(pixels()).bench_local(|| {
+        Image::painted(EDGE, EDGE, |at| from.mix(black_box(to), at.x / EDGE as f32))
+    });
+}
+
+#[divan::bench]
+fn packed_into_an_atlas(bencher: Bencher) {
+    let image = Image::filled(EDGE, EDGE, Color::rgba(200, 100, 50, 128)).unwrap();
+    bencher
+        .counter(pixels())
+        .with_inputs(|| AtlasBuilder::new(Filter::Nearest))
+        .bench_local_values(|mut atlas| {
+            atlas.add(black_box(&image)).unwrap();
+            atlas
+        });
+}
+
+#[divan::bench]
+fn a_thousand_small_images(bencher: Bencher) {
+    let images: Vec<_> = (0..1000u32)
+        .map(|i| Image::filled(8 + i % 40, 8 + i * 7 % 40, Color::WHITE).unwrap())
+        .collect();
+    bencher.bench_local(|| {
+        let mut atlas = AtlasBuilder::new(Filter::Nearest);
+        for image in &images {
+            atlas.add(image).unwrap();
+        }
+        atlas
+    });
+}

@@ -1,0 +1,221 @@
+[package]
+name = "oxirea"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+description = "A small 2D window, input and rendering host for games on iOS, macOS and Linux"
+readme = "README.md"
+repository = "https://github.com/bnomei/oxirea"
+documentation = "https://docs.rs/oxirea"
+license = "MIT"
+keywords = ["gamedev", "graphics", "2d", "metal", "ios"]
+categories = ["game-development", "graphics", "rendering"]
+exclude = [
+    ".agents/**",
+    ".github/**",
+    ".gitignore",
+    "AGENTS.md",
+    "deny.toml",
+    "rust-toolchain.toml",
+]
+autobenches = false
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["aarch64-apple-darwin", "aarch64-apple-ios", "x86_64-unknown-linux-gnu"]
+
+[features]
+default = []
+# Headless frames with scripted input and pixel readback, for tests and tools.
+testkit = []
+
+[dependencies]
+fontdue = "0.9.5"
+glam = "0.34"
+png = "0.18"
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "alloc", "objc2", "block2"] }
+objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "objc2"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-foundation]
+version = "0.3.2"
+default-features = false
+features = [
+    "NSArray",
+    "NSAttributedString",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSGeometry",
+    "NSNotification",
+    "NSObjCRuntime",
+    "NSObject",
+    "NSRange",
+    "NSRunLoop",
+    "NSSet",
+    "NSString",
+    "NSUserDefaults",
+    "NSValue",
+    "block2",
+    "objc2-core-foundation",
+    "std",
+]
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-metal]
+version = "0.3.2"
+default-features = false
+features = [
+    "MTLAllocation",
+    "MTLBlitCommandEncoder",
+    "MTLBlitPass",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLLibrary",
+    "MTLPixelFormat",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLRenderPipeline",
+    "MTLResource",
+    "MTLSampler",
+    "MTLStageInputOutputDescriptor",
+    "MTLTexture",
+    "MTLTypes",
+    "std",
+]
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-quartz-core]
+version = "0.3.2"
+default-features = false
+features = [
+    "CABase",
+    "CADisplayLink",
+    "CALayer",
+    "CAMetalLayer",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-metal",
+    "std",
+]
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-app-kit]
+version = "0.3.2"
+default-features = false
+features = [
+    "NSApplication",
+    "NSButton",
+    "NSControl",
+    "NSEvent",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPasteboard",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSTextInputClient",
+    "NSTrackingArea",
+    "NSView",
+    "NSWindow",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "std",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-ui-kit]
+version = "0.3.2"
+default-features = false
+features = [
+    "UIApplication",
+    "UICommand",
+    "UIEvent",
+    "UIGeometry",
+    "UIKey",
+    "UIKeyConstants",
+    "UIPasteboard",
+    "UIPress",
+    "UIPressesEvent",
+    "UIResponder",
+    "UIScene",
+    "UISceneConfiguration",
+    "UISceneDefinitions",
+    "UISceneOptions",
+    "UISceneSession",
+    "UITouch",
+    "UITraitCollection",
+    "UIView",
+    "UIViewController",
+    "UIWindow",
+    "UIWindowScene",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "std",
+]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+glow = "0.18"
+libc = "0.2"
+khronos-egl = { version = "6", features = ["dynamic"] }
+x11-dl = "2.21"
+
+[dev-dependencies]
+divan = "0.1.21"
+
+[[bench]]
+name = "scene"
+path = "benches/scene.rs"
+harness = false
+required-features = ["testkit"]
+
+[[bench]]
+name = "canvas"
+path = "benches/canvas.rs"
+harness = false
+required-features = ["testkit"]
+
+[[bench]]
+name = "frame"
+path = "benches/frame.rs"
+harness = false
+required-features = ["testkit"]
+
+[[bench]]
+name = "touch"
+path = "benches/touch.rs"
+harness = false
+required-features = ["testkit"]
+
+[[bench]]
+name = "image"
+path = "benches/image.rs"
+harness = false
+required-features = ["testkit"]
+
+[[test]]
+name = "pixels"
+path = "tests/pixels.rs"
+required-features = ["testkit"]
+
+[[test]]
+name = "frames"
+path = "tests/frames.rs"
+required-features = ["testkit"]
+
+[[test]]
+name = "touch"
+path = "tests/touch.rs"
+required-features = ["testkit"]
+
+[[test]]
+name = "allocation"
+path = "tests/allocation.rs"
+required-features = ["testkit"]

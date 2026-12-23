@@ -1,0 +1,643 @@
+//! What scenes look like on the platform's own graphics code: OpenGL ES on Linux, Metal on
+//! Apple systems. Expected pixels are worked out by hand, not taken from a renderer.
+
+use oxirea::prelude::*;
+use oxirea::testkit::Stage;
+use oxirea::GraphicsError;
+use std::f32::consts::{FRAC_PI_2, PI};
+
+const INK: Color = Color::BLACK;
+const PAPER: Color = Color::WHITE;
+const RED: Color = Color::rgb(255, 0, 0);
+const GREEN: Color = Color::rgb(0, 255, 0);
+const BLUE: Color = Color::rgb(0, 0, 255);
+
+fn stage() -> Stage {
+    Stage::new(64.0, 64.0).expect("a GPU or Mesa's software renderer")
+}
+
+/// Draws `scene` on white, one unit per pixel.
+fn show(stage: &mut Stage, scene: &Scene) -> Image {
+    stage.frame(0.0, &mut |frame| {
+        let camera = frame.screen.camera();
+        frame.graphics.window(PAPER).draw(scene, camera);
+        Flow::Wait
+    });
+    stage.picture().unwrap()
+}
+
+fn drawn(record: impl FnOnce(&mut Scene)) -> Image {
+    let mut scene = Scene::new();
+    record(&mut scene);
+    show(&mut stage(), &scene)
+}
+
+fn at(image: &Image, x: u32, y: u32) -> Color {
+    image.pixel(x, y).unwrap()
+}
+
+/// Four colors: red and green above blue and black.
+fn quarters(size: u32) -> Image {
+    Image::painted(size, size, |at| {
+        let half = size as f32 / 2.0;
+        match (at.x < half, at.y < half) {
+            (true, true) => RED,
+            (false, true) => GREEN,
+            (true, false) => BLUE,
+            (false, false) => INK,
+        }
+    })
+    .unwrap()
+}
+
+fn load(stage: &mut Stage, filter: Filter, images: &[&Image]) -> Vec<Region> {
+    let mut atlas = AtlasBuilder::new(filter);
+    let regions = images.iter().map(|image| atlas.add(image).unwrap());
+    let regions = regions.collect();
+    stage.graphics().load(atlas).unwrap();
+    regions
+}
+
+#[test]
+fn sprites_keep_every_pixel_and_know_up_from_down() {
+    let mut stage = stage();
+    let art = Image::painted(5, 3, |at| {
+        Color::rgb((at.x * 40.0) as u8, (at.y * 60.0) as u8, 9)
+    });
+    let art = art.unwrap();
+    let region = load(&mut stage, Filter::Nearest, &[&quarters(8), &art])[1];
+    let mut scene = Scene::new();
+    scene.sprite((10.0, 20.0), Sprite::new(region).with_anchor(Vec2::ZERO));
+    let picture = show(&mut stage, &scene);
+    for (x, y) in (0..5).flat_map(|x| (0..3).map(move |y| (x, y))) {
+        assert_eq!(picture.pixel(10 + x, 20 + y), art.pixel(x, y), "{x}, {y}");
+    }
+    let outside = [(9, 20), (15, 20), (10, 19), (10, 23)];
+    assert!(outside.iter().all(|&(x, y)| at(&picture, x, y) == PAPER));
+}
+
+#[test]
+fn sprites_turn_clockwise_around_their_anchor_and_flip() {
+    let mut stage = stage();
+    let region = load(&mut stage, Filter::Nearest, &[&quarters(8)])[0];
+    let sprite = Sprite::new(region);
+    let corners = |sprite: Sprite, stage: &mut Stage| {
+        let mut scene = Scene::new();
+        scene.sprite((20.0, 20.0), sprite);
+        let picture = show(stage, &scene);
+        [(18, 18), (22, 18), (18, 22), (22, 22)].map(|(x, y)| at(&picture, x, y))
+    };
+    assert_eq!(corners(sprite, &mut stage), [RED, GREEN, BLUE, INK]);
+    let turned = sprite.with_angle(FRAC_PI_2);
+    assert_eq!(corners(turned, &mut stage), [BLUE, RED, INK, GREEN]);
+    let across = Sprite {
+        flip_x: true,
+        ..sprite
+    };
+    assert_eq!(corners(across, &mut stage), [GREEN, RED, INK, BLUE]);
+    let down = Sprite {
+        flip_y: true,
+        ..sprite
+    };
+    assert_eq!(corners(down, &mut stage), [BLUE, INK, RED, GREEN]);
+    // Hanging from its top left corner, a quarter turn swings it to the left.
+    let hung = sprite.with_anchor((0.0, 0.0)).with_angle(FRAC_PI_2);
+    assert_eq!(corners(hung, &mut stage), [PAPER, PAPER, RED, PAPER]);
+}
+
+#[test]
+fn stretched_cells_never_show_their_neighbors() {
+    let mut stage = stage();
+    let sheet = Image::painted(
+        12,
+        4,
+        |at| if at.x < 4.0 || at.x > 8.0 { RED } else { BLUE },
+    );
+    let region = load(&mut stage, Filter::Linear, &[&sheet.unwrap()])[0];
+    let mut scene = Scene::new();
+    let cell = Sprite::new(region.cell(4, 4, 1)).with_size((60.0, 60.0));
+    scene.sprite((32.0, 32.0), cell);
+    // The same through a free quad.
+    let corner = |x: f32, y: f32| Corner {
+        at: vec2(x * 60.0, y * 60.0),
+        texel: vec2(x, y) * 4.0,
+        color: PAPER,
+    };
+    let picture = show(&mut stage, &scene);
+    scene.clear();
+    scene.quad(
+        Some(region.cell(4, 4, 1)),
+        [
+            corner(0.0, 0.0),
+            corner(1.0, 0.0),
+            corner(1.0, 1.0),
+            corner(0.0, 1.0),
+        ],
+    );
+    let quad = show(&mut stage, &scene);
+    for (x, y) in (2..60).map(|x| (x, 2)).chain((2..60).map(|y| (2, y))) {
+        assert_eq!(
+            (at(&picture, x, y), at(&quad, x - 2, y - 2)),
+            (BLUE, BLUE),
+            "{x}, {y}"
+        );
+    }
+}
+
+#[test]
+fn soft_edges_blend_without_dark_or_light_rims() {
+    let mut stage = stage();
+    let art = Image::painted(8, 8, |at| {
+        if at.x < 4.0 {
+            RED
+        } else {
+            Color::rgba(0, 0, 0, 0)
+        }
+    });
+    let region = load(&mut stage, Filter::Linear, &[&art.unwrap()])[0];
+    let mut scene = Scene::new();
+    scene.sprite((32.0, 32.0), Sprite::new(region).with_size((64.0, 64.0)));
+    let picture = show(&mut stage, &scene);
+    // Red fading into white never loses red.
+    assert!((0..64).all(|x| at(&picture, x, 32).r == 255));
+    assert_eq!(at(&picture, 60, 32), PAPER);
+    scene.clear();
+    scene.sprite(
+        (32.0, 32.0),
+        Sprite::new(region)
+            .with_size((64.0, 64.0))
+            .with_tint(PAPER.faded(0.5)),
+    );
+    let half = at(&show(&mut stage, &scene), 4, 32);
+    assert!(half.r == 255 && half.g.abs_diff(127) <= 1, "{half:?}");
+}
+
+#[test]
+fn shapes_cover_what_their_measures_say() {
+    let inked = |image: &Image, x: i32, y: i32| at(image, (32 + x) as u32, (32 + y) as u32).r < 128;
+    let shape = |shape: Shape| drawn(|scene| scene.shape((32.0, 32.0), shape));
+    let circle = shape(Shape::circle(20.0, INK));
+    assert!(inked(&circle, 18, 0) && inked(&circle, 13, 13) && !inked(&circle, 15, 15));
+    let oval = shape(Shape::ellipse((50.0, 20.0), INK).with_angle(FRAC_PI_2));
+    assert!(inked(&oval, 0, 23) && !inked(&oval, 11, 0) && inked(&oval, 8, 0));
+    let triangle = shape(Shape::polygon(3, 20.0, INK));
+    assert!(inked(&triangle, 0, -17) && !inked(&triangle, 0, 11));
+    assert!(inked(&triangle, 14, 8) && !inked(&triangle, 14, -5));
+    let diamond = shape(Shape::polygon(4, 20.0, INK));
+    assert!(inked(&diamond, 17, 0) && !inked(&diamond, 12, 12));
+    let round = shape(Shape::rect((40.0, 40.0), INK).with_corner(20.0));
+    assert!(!inked(&round, 17, 17) && inked(&round, 17, 0));
+    let hand = shape(
+        Shape::rect((4.0, 30.0), INK)
+            .with_anchor((0.5, 1.0))
+            .with_angle(FRAC_PI_2),
+    );
+    assert!(inked(&hand, 27, 0) && !inked(&hand, 0, -20) && !inked(&hand, -4, 0));
+}
+
+#[test]
+fn arcs_start_at_twelve_and_run_clockwise() {
+    let arc = |turns: std::ops::Range<f32>| {
+        let image = drawn(|scene| scene.shape((32.0, 32.0), Shape::arc(20.0, 6.0, turns, INK)));
+        // One, two, four, five, seven, eight, ten and eleven o'clock, in the middle of the ring.
+        [30.0f32, 60.0, 120.0, 150.0, 210.0, 240.0, 300.0, 330.0].map(|degrees| {
+            let spot = Vec2::from_angle(degrees.to_radians() - FRAC_PI_2) * 17.0 + 32.0;
+            u8::from(at(&image, spot.x as u32, spot.y as u32).r < 128)
+        })
+    };
+    assert_eq!(arc(0.0..0.25), [1, 1, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(arc(0.0..0.75), [1, 1, 1, 1, 1, 1, 0, 0]);
+    assert_eq!(arc(0.75..1.25), [1, 1, 0, 0, 0, 0, 1, 1]);
+    assert_eq!(arc(-0.25..0.0), [0, 0, 0, 0, 0, 0, 1, 1]);
+    assert_eq!(arc(0.3..0.3), [0; 8]);
+    assert_eq!(arc(0.0..1.0), [1; 8]);
+    let ring = drawn(|scene| scene.shape((32.0, 32.0), Shape::ring(20.0, 6.0, INK)));
+    assert_eq!((at(&ring, 32, 32), at(&ring, 32, 28)), (PAPER, PAPER));
+    // No seam where a full ring closes, at the top or bottom.
+    assert_eq!((at(&ring, 32, 15), at(&ring, 31, 49)), (INK, INK));
+}
+
+#[test]
+fn borders_lie_inside_and_leave_the_fill() {
+    let image = drawn(|scene| {
+        let shape = Shape::rect((40.0, 20.0), RED).with_border(3.0, BLUE);
+        scene.shape((32.0, 32.0), shape);
+    });
+    let row: Vec<_> = (11..18).map(|x| at(&image, x, 32)).collect();
+    assert_eq!(row, [PAPER, BLUE, BLUE, BLUE, RED, RED, RED]);
+    let hollow = drawn(|scene| {
+        let shape = Shape::circle(20.0, Color::TRANSPARENT).with_border(3.0, INK);
+        scene.shape((32.0, 32.0), shape);
+    });
+    assert_eq!((at(&hollow, 32, 32), at(&hollow, 32, 13)), (PAPER, INK));
+}
+
+#[test]
+fn panels_and_level_lines_meet_without_seams() {
+    let image = drawn(|scene| {
+        let shade = INK.faded(0.5);
+        scene.panel(Rect::new(0.0, 0.0, 20.3, 40.0), 0.0, shade);
+        scene.panel(Rect::new(20.3, 0.0, 20.0, 40.0), 0.0, shade);
+        scene.line((0.0, 50.0), (64.0, 50.0), 0.2, INK);
+    });
+    let row: Vec<_> = (0..40).map(|x| at(&image, x, 10)).collect();
+    assert!(row.iter().all(|&pixel| pixel == row[0]), "{row:?}");
+    let lines = (45..55).filter(|&y| at(&image, 30, y) == INK).count();
+    assert_eq!(lines, 1, "a hairline is one pixel, not none");
+}
+
+#[test]
+fn strokes_have_their_width_and_smooth_edges_at_any_scale() {
+    let mut scene = Scene::new();
+    let unit = 0.001;
+    let points = [(5.0, 10.0), (50.0, 10.0), (50.0, 55.0)].map(|p| Vec2::from(p) * unit);
+    scene.stroke(&points, 6.0 * unit, INK);
+    let mut stage = stage();
+    stage.frame(0.0, &mut |frame| {
+        let world = Rect::new(0.0, 0.0, 64.0 * unit, 64.0 * unit);
+        let camera = Camera::new(world, frame.screen.bounds());
+        frame.graphics.window(PAPER).draw(&scene, camera);
+        Flow::Wait
+    });
+    let image = stage.picture().unwrap();
+    let column: Vec<_> = (5..15).map(|y| at(&image, 30, y).r).collect();
+    assert_eq!(column, [255, 255, 0, 0, 0, 0, 0, 0, 255, 255]);
+    let row: Vec<_> = (45..55).map(|x| at(&image, x, 40).r).collect();
+    assert_eq!(row, [255, 255, 0, 0, 0, 0, 0, 0, 255, 255]);
+    assert_eq!(
+        (at(&image, 52, 7), at(&image, 53, 7)),
+        (INK, PAPER),
+        "a pointed corner"
+    );
+    let slanted = drawn(|scene| scene.stroke(&[vec2(5.0, 5.0), vec2(60.0, 40.0)], 5.0, INK));
+    let soft = slanted
+        .pixels()
+        .chunks_exact(4)
+        .filter(|p| (30..225).contains(&p[0]))
+        .count();
+    assert!(soft > 50, "{soft} soft pixels");
+}
+
+#[test]
+fn quads_blend_their_corner_colors() {
+    let image = drawn(|scene| {
+        let corner = |x, y, color| Corner {
+            at: vec2(x, y),
+            texel: Vec2::ZERO,
+            color,
+        };
+        scene.quad(
+            None,
+            [
+                corner(0.0, 0.0, INK),
+                corner(64.0, 0.0, RED),
+                corner(64.0, 64.0, RED),
+                corner(0.0, 64.0, INK),
+            ],
+        );
+        scene.triangle([vec2(0.0, 64.0), vec2(20.0, 64.0), vec2(0.0, 44.0)], GREEN);
+    });
+    assert!(at(&image, 32, 10).r.abs_diff(129) <= 2);
+    assert_eq!(
+        (at(&image, 2, 60), at(&image, 18, 46)),
+        (GREEN, Color::rgb(at(&image, 18, 46).r, 0, 0))
+    );
+}
+
+#[test]
+fn groups_move_fade_clip_and_reorder() {
+    let square =
+        |scene: &mut Scene, color| scene.panel(Rect::new(0.0, 0.0, 10.0, 10.0), 0.0, color);
+    let image = drawn(|scene| {
+        let zoomed = Group {
+            offset: vec2(5.0, 0.0),
+            scale: 2.0,
+            around: vec2(10.0, 10.0),
+            ..Group::default()
+        };
+        // (0, 0) lies 10 before `around`, so it lands at 10 - 20 + 5.
+        scene.group(zoomed, |scene| square(scene, RED));
+        let nested = Group {
+            offset: vec2(20.0, 20.0),
+            opacity: 0.5,
+            ..Group::default()
+        };
+        scene.group(nested, |scene| {
+            scene.group(nested, |scene| square(scene, INK));
+        });
+        let list = Group {
+            offset: vec2(0.0, 45.0),
+            clip: Some(Rect::new(2.0, 50.0, 4.0, 3.0)),
+            ..Group::default()
+        };
+        scene.group(list, |scene| square(scene, BLUE));
+    });
+    assert_eq!(
+        [at(&image, 14, 9), at(&image, 15, 9), at(&image, 14, 10)],
+        [RED, PAPER, PAPER]
+    );
+    assert!(
+        at(&image, 45, 45).r.abs_diff(191) <= 1,
+        "a quarter of black"
+    );
+    let blue: Vec<_> = (0..64 * 64)
+        .filter(|i| at(&image, i % 64, i / 64) == BLUE)
+        .collect();
+    assert_eq!(blue.len(), 12);
+    assert_eq!(blue[0], 50 * 64 + 2);
+
+    let ordered = drawn(|scene| {
+        scene.group(Group::ordered(1), |scene| {
+            // Far above everything inside, but still inside.
+            scene.group(Group::ordered(99), |scene| square(scene, RED));
+        });
+        scene.group(Group::ordered(2), |scene| square(scene, GREEN));
+        square(scene, BLUE);
+        scene.group(Group::ordered(-1), |scene| {
+            scene.group(
+                Group {
+                    offset: vec2(5.0, 0.0),
+                    ..Group::default()
+                },
+                |scene| square(scene, INK),
+            );
+        });
+    });
+    assert_eq!([at(&ordered, 2, 2), at(&ordered, 12, 2)], [GREEN, INK]);
+}
+
+#[test]
+fn items_after_a_sorted_group_stay_on_top_and_whole() {
+    let mut stage = stage();
+    let art = load(&mut stage, Filter::Nearest, &[&quarters(8)])[0];
+    let mut scene = Scene::new();
+    scene.group(Group::default(), |scene: &mut Scene| {
+        scene.group(Group::ordered(5), |scene| {
+            scene.sprite((10.0, 10.0), Sprite::new(art))
+        });
+        scene.panel(Rect::new(6.0, 6.0, 8.0, 8.0), 0.0, INK);
+    });
+    scene.sprite((40.0, 40.0), Sprite::new(art));
+    let image = show(&mut stage, &scene);
+    assert_eq!(
+        [at(&image, 8, 8), at(&image, 38, 38), at(&image, 42, 38)],
+        [RED, RED, GREEN]
+    );
+}
+
+#[test]
+fn cameras_map_the_world_onto_their_viewport_and_clip_to_it() {
+    let mut scene = Scene::new();
+    scene.panel(Rect::new(-100.0, -100.0, 200.0, 200.0), 0.0, RED);
+    scene.panel(Rect::new(10.0, 5.0, 1.0, 1.0), 0.0, BLUE);
+    let mut stage = stage();
+    stage.screen().scale = 2.0;
+    stage.frame(0.0, &mut |frame| {
+        let camera = Camera::new(
+            Rect::new(9.0, 4.0, 4.0, 4.0),
+            Rect::new(8.0, 16.0, 32.0, 32.0),
+        );
+        frame.graphics.window(PAPER).draw(&scene, camera);
+        Flow::Wait
+    });
+    let image = stage.picture().unwrap();
+    assert_eq!((image.width(), image.height()), (128, 128));
+    // One world unit is 8 points or 16 pixels; the viewport starts at pixel (16, 32).
+    let row: Vec<_> = [15, 16, 31, 32, 47, 48, 79, 80]
+        .map(|x| at(&image, x, 50))
+        .to_vec();
+    assert_eq!(row, [PAPER, RED, RED, BLUE, BLUE, RED, RED, PAPER]);
+    assert_eq!(
+        [at(&image, 20, 31), at(&image, 20, 95), at(&image, 20, 96)],
+        [PAPER, RED, PAPER]
+    );
+}
+
+#[test]
+fn targets_are_upright_feed_each_other_and_never_themselves() {
+    let mut stage = stage();
+    let art = load(&mut stage, Filter::Nearest, &[&quarters(8)])[0];
+    let small = stage
+        .graphics()
+        .create_target(8, 8, Filter::Nearest)
+        .unwrap();
+    let large = stage
+        .graphics()
+        .create_target(16, 16, Filter::Nearest)
+        .unwrap();
+    let (mut inner, mut outer, mut page) = (Scene::new(), Scene::new(), Scene::new());
+    inner.sprite((4.0, 4.0), Sprite::new(art));
+    inner.sprite((4.0, 4.0), Sprite::new(small.region()).with_tint(INK));
+    outer.sprite(
+        (8.0, 8.0),
+        Sprite::new(small.region()).with_size((16.0, 16.0)),
+    );
+    page.sprite(
+        (32.0, 32.0),
+        Sprite::new(large.region()).with_size((64.0, 64.0)),
+    );
+    let area = |edge: f32| Rect::new(0.0, 0.0, edge, edge);
+    stage.frame(0.0, &mut |frame| {
+        let graphics = &mut *frame.graphics;
+        graphics
+            .target(small, PAPER)
+            .draw(&inner, Camera::new(area(8.0), area(8.0)));
+        graphics
+            .target(large, PAPER)
+            .draw(&outer, Camera::new(area(16.0), area(16.0)));
+        graphics.window(PAPER).draw(&page, frame.screen.camera());
+        Flow::Wait
+    });
+    let image = stage.picture().unwrap();
+    let corners = [(2, 2), (60, 2), (2, 60), (60, 60)].map(|(x, y)| at(&image, x, y));
+    assert_eq!(corners, [RED, GREEN, BLUE, INK]);
+    let copy = stage.graphics().capture(small).unwrap();
+    assert_eq!(copy, quarters(8));
+}
+
+#[test]
+fn half_transparent_targets_keep_their_colors() {
+    let mut stage = stage();
+    let mut target = stage
+        .graphics()
+        .create_target(4, 4, Filter::Nearest)
+        .unwrap();
+    let mut scene = Scene::new();
+    scene.panel(
+        Rect::new(0.0, 0.0, 4.0, 4.0),
+        0.0,
+        Color::rgba(200, 100, 0, 128),
+    );
+    let area = Rect::new(0.0, 0.0, 4.0, 4.0);
+    stage
+        .graphics()
+        .target(target, Color::TRANSPARENT)
+        .draw(&scene, Camera::new(area, area));
+    let copy = stage
+        .graphics()
+        .capture(target)
+        .unwrap()
+        .pixel(1, 1)
+        .unwrap();
+    assert!(
+        copy.r.abs_diff(200) <= 1 && copy.g.abs_diff(100) <= 1 && copy.a == 128,
+        "{copy:?}"
+    );
+    let before = target.region();
+    stage.graphics().resize_target(&mut target, 6, 2).unwrap();
+    assert_eq!(target.region().size(), vec2(6.0, 2.0));
+    assert_ne!(target.region(), before);
+    let empty = stage.graphics().capture(target).unwrap();
+    assert!(empty.pixels().iter().all(|&byte| byte == 0));
+    stage.graphics().destroy_target(target);
+    assert_eq!(
+        stage.graphics().capture(target),
+        Err(GraphicsError::TargetGone)
+    );
+}
+
+#[test]
+fn text_stands_on_its_baseline_and_is_as_wide_as_measured() {
+    let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
+    let (text, size) = ("Lp|", 24.0);
+    let metrics = font.measure(text, size);
+    let mut scene = Scene::new();
+    scene.text(&font, "L\n", (10.0, 40.0), size, INK);
+    scene.text(&font, text, (10.0, 40.0), size, INK);
+    let image = show(&mut stage(), &scene);
+    let inked = |x: u32, y: u32| at(&image, x, y).r < 128;
+    let rows: Vec<_> = (0..64).filter(|&y| (0..64).any(|x| inked(x, y))).collect();
+    let columns: Vec<_> = (0..64).filter(|&x| (0..64).any(|y| inked(x, y))).collect();
+    let near = |pixel: u32, exact: f32| (pixel as f32 - exact).abs() <= 1.5;
+    assert!(near(rows[0], 40.0 - metrics.above), "{rows:?} {metrics:?}");
+    assert!(
+        near(rows[rows.len() - 1] + 1, 40.0 + metrics.below),
+        "{rows:?} {metrics:?}"
+    );
+    assert!(columns[0] >= 10 && columns[columns.len() - 1] < 10 + metrics.width as u32 + 1);
+    // An L has its foot at the bottom right.
+    let foot = 10 + (font.measure("L", size).width * 0.6) as u32;
+    assert!(inked(foot, 39) && !inked(foot, 25));
+}
+
+#[test]
+fn text_is_rasterized_for_the_pixels_it_covers() {
+    let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
+    // The same 40 pixels tall letter from three different units.
+    let letter = |size: f32, world: f32| {
+        let mut scene = Scene::new();
+        scene.text(&font, "R", vec2(0.1, 0.8) * world, size, INK);
+        let mut stage = stage();
+        stage.frame(0.0, &mut |frame| {
+            let camera = Camera::new(Rect::new(0.0, 0.0, world, world), frame.screen.bounds());
+            frame.graphics.window(PAPER).draw(&scene, camera);
+            Flow::Wait
+        });
+        stage.picture().unwrap()
+    };
+    let plain = letter(40.0, 64.0);
+    assert_eq!(plain, letter(0.625, 1.0));
+    assert_eq!(plain, letter(4000.0, 6400.0));
+}
+
+#[test]
+fn effects_see_only_their_picture_the_right_way_up() {
+    let mut stage = stage();
+    let red = Image::filled(8, 8, RED).unwrap();
+    let regions = load(&mut stage, Filter::Linear, &[&red, &quarters(8), &red]);
+    let show_uv = "vec4 effect(vec2 uv) { return vec4(uv, params.x, 1.0); }";
+    let shift = "// Moves the picture by params.xy pixels.
+vec4 effect(vec2 uv) {
+    return picture(uv + params.xy / size);
+}
+";
+    let graphics = stage.graphics();
+    let show_uv = graphics.load_effect("uv", show_uv).unwrap();
+    let shift_effect = graphics.load_effect("shift", shift).unwrap();
+    assert_eq!(graphics.load_effect("shift", shift).unwrap(), shift_effect);
+    let art = Sprite::new(regions[1]).with_size((32.0, 32.0));
+    let mut scene = Scene::new();
+    scene.sprite((16.0, 16.0), art.with_effect(show_uv, [1.0, 0.0, 0.0, 0.0]));
+    // Two sets of parameters in one draw call.
+    scene.sprite(
+        (48.0, 16.0),
+        art.with_effect(shift_effect, [4.0, 0.0, 0.0, 0.0]),
+    );
+    scene.sprite(
+        (16.0, 48.0),
+        art.with_effect(shift_effect, [0.0, 90.0, 0.0, 0.0]),
+    );
+    let half = art.with_tint(PAPER.faded(0.5));
+    scene.sprite((48.0, 48.0), half.with_effect(shift_effect, [0.0; 4]));
+    let image = show(&mut stage, &scene);
+    let uv = at(&image, 24, 8);
+    assert!(
+        uv.r.abs_diff(195) <= 1 && uv.g.abs_diff(68) <= 1 && uv.b == 255,
+        "{uv:?}"
+    );
+    // Shifted by half its width it shows its right half, then its own edge over and over.
+    assert_eq!(
+        [at(&image, 34, 2), at(&image, 62, 2), at(&image, 34, 30)],
+        [GREEN, GREEN, INK]
+    );
+    assert_eq!([at(&image, 2, 34), at(&image, 30, 34)], [BLUE, INK]);
+    assert!(at(&image, 34, 34).g.abs_diff(127) <= 1);
+}
+
+#[test]
+fn a_broken_effect_names_its_line() {
+    let mut stage = stage();
+    let source = "// A comment.\nvec4 effect(vec2 uv) {\n    return picture(uv) * brightnes;\n}\n";
+    let Err(GraphicsError::Effect(error)) = stage.graphics().load_effect("lamp.glsl", source)
+    else {
+        panic!("`brightnes` does not exist");
+    };
+    let line = error.contains(":3") || error.contains("(3)");
+    assert!(
+        error.contains("lamp.glsl") && error.contains("brightnes") && line,
+        "{error}"
+    );
+}
+
+#[test]
+fn unloaded_pictures_vanish_and_never_become_others() {
+    let mut stage = stage();
+    let mut atlas = AtlasBuilder::new(Filter::Nearest);
+    let old = atlas.add(&Image::filled(8, 8, RED).unwrap()).unwrap();
+    let loaded = stage.graphics().load(atlas).unwrap();
+    let mut scene = Scene::new();
+    scene.sprite((8.0, 8.0), Sprite::new(old));
+    scene.panel(Rect::new(20.0, 4.0, 8.0, 8.0), 0.0, INK);
+    assert_eq!(at(&show(&mut stage, &scene), 8, 8), RED);
+    stage.graphics().unload(loaded);
+    let new = load(
+        &mut stage,
+        Filter::Nearest,
+        &[&Image::filled(8, 8, BLUE).unwrap()],
+    )[0];
+    let image = show(&mut stage, &scene);
+    assert_eq!([at(&image, 8, 8), at(&image, 24, 8)], [PAPER, INK]);
+    // The same recording apart from the picture, which took over the old one's memory.
+    scene.clear();
+    scene.sprite((8.0, 8.0), Sprite::new(new));
+    scene.panel(Rect::new(20.0, 4.0, 8.0, 8.0), 0.0, INK);
+    assert_eq!(at(&show(&mut stage, &scene), 8, 8), BLUE);
+}
+
+#[test]
+fn a_window_can_be_photographed_while_it_is_drawn() {
+    let mut stage = stage();
+    let mut scene = Scene::new();
+    scene.shape(
+        (32.0, 32.0),
+        Shape::polygon(5, 30.0, RED).with_angle(PI / 7.0),
+    );
+    let mut photo = None;
+    stage.frame(0.0, &mut |frame| {
+        let camera = frame.screen.camera();
+        frame.graphics.window(PAPER).draw(&scene, camera);
+        photo = Some(frame.graphics.capture_window().unwrap());
+        Flow::Wait
+    });
+    assert_eq!(photo.unwrap(), stage.picture().unwrap());
+}

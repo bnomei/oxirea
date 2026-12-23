@@ -1,0 +1,388 @@
+//! Packs images onto shared pages and names the rectangles they end up in.
+//!
+//! All pages of one atlas share a texture, so sprites from any of them join one draw call.
+
+use crate::gpu::Filter;
+use crate::Image;
+use glam::Vec2;
+use std::fmt;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Edge of a page that is not stretched by a larger image.
+const PAGE: u32 = 2048;
+/// Longest image edge. Every GPU Oxirea runs on can hold it.
+const LONGEST: u32 = 8192;
+
+/// Names one texture for the whole run of the program. Never reused, so a stale name finds
+/// nothing instead of someone else's picture.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct TextureId(u32);
+
+impl TextureId {
+    pub(crate) fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Start of a range of versions that belongs to this texture alone.
+    pub(crate) fn first_version(self) -> u64 {
+        u64::from(self.0) << 32
+    }
+}
+
+/// A rectangle of a loaded picture. A plain copyable value that can sit on an entity.
+///
+/// Drawing a region after its atlas or target is gone draws nothing.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct Region {
+    pub(crate) texture: TextureId,
+    pub(crate) page: u16,
+    /// Texels `[left, top, width, height]`.
+    pub(crate) area: [u16; 4],
+}
+
+impl Region {
+    /// Width and height in pixels.
+    #[inline]
+    pub fn size(self) -> Vec2 {
+        Vec2::new(f32::from(self.area[2]), f32::from(self.area[3]))
+    }
+
+    /// A rectangle inside this region, in its own pixels. Empty, so it draws nothing, when it
+    /// does not fit.
+    #[must_use]
+    #[inline]
+    pub fn part(self, x: u16, y: u16, width: u16, height: u16) -> Self {
+        let [left, top, w, h] = self.area;
+        let fits = u32::from(x) + u32::from(width) <= u32::from(w)
+            && u32::from(y) + u32::from(height) <= u32::from(h);
+        let area = if fits {
+            [left + x, top + y, width, height]
+        } else {
+            [left, top, 0, 0]
+        };
+        Self { area, ..self }
+    }
+
+    /// Frame `index` of a strip or grid of equal cells, counted row by row. Empty past the last
+    /// cell.
+    #[must_use]
+    #[inline]
+    pub fn cell(self, width: u16, height: u16, index: u16) -> Self {
+        let columns = self.area[2].checked_div(width).unwrap_or(0);
+        let place = index.checked_div(columns).and_then(|row| {
+            Some((
+                (index % columns).checked_mul(width)?,
+                row.checked_mul(height)?,
+            ))
+        });
+        match place {
+            Some((x, y)) => self.part(x, y, width, height),
+            None => self.part(0, 0, 0, 0),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(self) -> bool {
+        self.area[2] == 0 || self.area[3] == 0
+    }
+}
+
+/// Names the pages of one [`AtlasBuilder`], to free them together.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct Atlas(pub(crate) TextureId);
+
+/// Collects images before they are loaded. Plain pixels, so a worker thread can fill it.
+pub struct AtlasBuilder {
+    pub(crate) id: TextureId,
+    pub(crate) filter: Filter,
+    pub(crate) pages: Vec<Page>,
+    /// Pixels per row of every page.
+    pub(crate) stride: u32,
+}
+
+/// An image that no page can hold.
+#[non_exhaustive]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AtlasError {
+    /// The image is longer than 8192 pixels in one direction.
+    TooLarge {
+        /// Width of the image.
+        width: u32,
+        /// Height of the image.
+        height: u32,
+    },
+    /// The atlas would need more than 256 pages. Split it by level or screen.
+    Full,
+}
+
+impl AtlasBuilder {
+    /// Starts an empty atlas. Every image in it is filtered the same way.
+    pub fn new(filter: Filter) -> Self {
+        Self {
+            id: TextureId::new(),
+            filter,
+            pages: Vec::new(),
+            stride: PAGE,
+        }
+    }
+
+    /// Copies `image` onto a page. The region can be recorded right away and shows its picture
+    /// once the atlas is loaded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the image is too large or the atlas has too many pages. The atlas
+    /// is unchanged and can still be loaded.
+    pub fn add(&mut self, image: &Image) -> Result<Region, AtlasError> {
+        let (width, height) = (image.width(), image.height());
+        if width > LONGEST || height > LONGEST {
+            return Err(AtlasError::TooLarge { width, height });
+        }
+        let limit = PAGE.max(height);
+        let found = (0..self.pages.len())
+            .filter(|_| width <= self.stride)
+            .find_map(|page| Some((page, self.pages[page].place(width, height, limit)?)));
+        let (page, [x, y]) = match found {
+            Some(found) => found,
+            None if self.pages.len() == 256 => return Err(AtlasError::Full),
+            None => {
+                self.widen(width);
+                let mut page = Page::new(self.stride);
+                let place = page.place(width, height, limit).unwrap_or_default();
+                self.pages.push(page);
+                (self.pages.len() - 1, place)
+            }
+        };
+        self.pages[page].write(image, x, y, self.stride);
+        Ok(Region {
+            texture: self.id,
+            page: page as u16,
+            area: [x, y, width, height].map(|v| v as u16),
+        })
+    }
+
+    /// Size that holds every page.
+    pub(crate) fn extent(&self) -> [u32; 2] {
+        self.pages.iter().fold([1, 1], |[w, h], page| {
+            [w.max(page.used[0]), h.max(page.used[1])]
+        })
+    }
+
+    /// Gives every page rows of at least `width` pixels.
+    fn widen(&mut self, width: u32) {
+        if width <= self.stride {
+            return;
+        }
+        for page in &mut self.pages {
+            let mut pixels =
+                Vec::with_capacity(page.pixels.len() / self.stride as usize * width as usize);
+            for row in page.pixels.chunks_exact(self.stride as usize * 4) {
+                pixels.extend_from_slice(row);
+                pixels.resize(pixels.len() + (width - self.stride) as usize * 4, 0);
+            }
+            page.pixels = pixels;
+            page.skyline.push([self.stride, 0]);
+            page.width = width;
+        }
+        self.stride = width;
+    }
+}
+
+impl fmt::Debug for AtlasBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AtlasBuilder")
+            .field("filter", &self.filter)
+            .field("pages", &self.pages.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for AtlasError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge { width, height } => {
+                write!(f, "image of {width}x{height} pixels exceeds {LONGEST}")
+            }
+            Self::Full => f.write_str("atlas needs more than 256 pages"),
+        }
+    }
+}
+
+impl std::error::Error for AtlasError {}
+
+/// Premultiplied pixels with the outline of what is taken.
+pub(crate) struct Page {
+    pub(crate) pixels: Vec<u8>,
+    /// Right and bottom edge of everything placed.
+    used: [u32; 2],
+    /// Steps `[x, y]` from left to right: free space starts at `y` from `x` to the next step.
+    skyline: Vec<[u32; 2]>,
+    width: u32,
+}
+
+impl Page {
+    fn new(width: u32) -> Self {
+        Self {
+            pixels: Vec::new(),
+            used: [0, 0],
+            skyline: vec![[0, 0]],
+            width,
+        }
+    }
+
+    /// Finds the highest free spot and takes it.
+    fn place(&mut self, width: u32, height: u32, limit: u32) -> Option<[u32; 2]> {
+        let mut best: Option<(usize, u32)> = None;
+        for start in 0..self.skyline.len() {
+            let x = self.skyline[start][0];
+            if x + width > self.width {
+                break;
+            }
+            let y = self.skyline[start..]
+                .iter()
+                .take_while(|step| step[0] < x + width)
+                .map(|step| step[1])
+                .max()?;
+            if y + height <= limit && best.is_none_or(|(_, top)| y < top) {
+                best = Some((start, y));
+            }
+        }
+        let (start, y) = best?;
+        let x = self.skyline[start][0];
+        let end = x + width;
+        let covered = self.skyline[start..]
+            .iter()
+            .take_while(|step| step[0] < end)
+            .count();
+        let after = self.skyline[start + covered - 1][1];
+        let next = self
+            .skyline
+            .get(start + covered)
+            .map_or(self.width, |step| step[0]);
+        let rest = (end < next).then_some([end, after]);
+        self.skyline.splice(
+            start..start + covered,
+            [Some([x, y + height]), rest].into_iter().flatten(),
+        );
+        self.skyline.dedup_by_key(|step| step[1]);
+        self.used = [self.used[0].max(end), self.used[1].max(y + height)];
+        Some([x, y])
+    }
+
+    fn write(&mut self, image: &Image, x: u32, y: u32, stride: u32) {
+        let row = stride as usize * 4;
+        let bottom = (y + image.height()) as usize * row;
+        if self.pixels.len() < bottom {
+            self.pixels.resize(bottom, 0);
+        }
+        let start = y as usize * row + x as usize * 4;
+        for (to, from) in self.pixels[start..]
+            .chunks_mut(row)
+            .zip(image.pixels().chunks_exact(image.width() as usize * 4))
+        {
+            premultiply(from, &mut to[..from.len()]);
+        }
+    }
+}
+
+/// Multiplies color by alpha, rounding to the nearest byte. Filtering and blending are only
+/// right on such pixels: a transparent neighbor then adds no color of its own.
+fn premultiply(from: &[u8], to: &mut [u8]) {
+    for (to, from) in to.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+        let a = u32::from(from[3]);
+        // Exact for every byte pair: `(v + 128) * 257 >> 16` divides by 255 with rounding.
+        let scale = |c: u8| (((u32::from(c) * a + 128) * 257) >> 16) as u8;
+        to[0] = scale(from[0]);
+        to[1] = scale(from[1]);
+        to[2] = scale(from[2]);
+        to[3] = from[3];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Color;
+
+    fn solid(width: u32, height: u32) -> Image {
+        Image::filled(width, height, Color::WHITE).unwrap()
+    }
+
+    #[test]
+    fn premultiplying_rounds_every_pair_to_the_nearest_byte() {
+        for a in 0..=255u8 {
+            for c in 0..=255u8 {
+                let mut out = [0; 4];
+                premultiply(&[c, 0, 255, a], &mut out);
+                let exact = (f64::from(c) * f64::from(a) / 255.0).round() as u8;
+                assert_eq!(out, [exact, 0, a, a]);
+            }
+        }
+    }
+
+    #[test]
+    fn images_never_overlap_and_spill_onto_new_pages() {
+        let mut atlas = AtlasBuilder::new(Filter::Nearest);
+        let mut seed = 7u32;
+        let mut random = |most: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % most + 1
+        };
+        let regions: Vec<_> = (0..500)
+            .map(|_| atlas.add(&solid(random(300), random(200))).unwrap())
+            .collect();
+        for (i, a) in regions.iter().enumerate() {
+            let [ax, ay, aw, ah] = a.area.map(u32::from);
+            assert!(ax + aw <= PAGE && ay + ah <= PAGE);
+            for b in &regions[..i] {
+                let [bx, by, bw, bh] = b.area.map(u32::from);
+                let apart = ax + aw <= bx || bx + bw <= ax || ay + ah <= by || by + bh <= ay;
+                assert!(a.page != b.page || apart, "{a:?} overlaps {b:?}");
+            }
+        }
+        let filled: f32 = regions.iter().map(|r| r.size().element_product()).sum();
+        let pages = filled / (PAGE * PAGE) as f32;
+        assert!(
+            (atlas.pages.len() as f32) < pages + 1.5,
+            "{} pages for {pages}",
+            atlas.pages.len()
+        );
+    }
+
+    #[test]
+    fn a_wide_image_keeps_earlier_pixels_in_place() {
+        let mut atlas = AtlasBuilder::new(Filter::Linear);
+        let small = atlas.add(&Image::filled(3, 2, Color::rgba(200, 100, 0, 128)).unwrap());
+        let small = small.unwrap();
+        let wide = atlas.add(&solid(3000, 5)).unwrap();
+        assert_eq!((wide.page, atlas.stride), (1, 3000));
+        let [x, y, ..] = small.area.map(usize::from);
+        let at = ((y + 1) * 3000 + x + 2) * 4;
+        assert_eq!(
+            atlas.pages[0].pixels[at..at + 8],
+            [100, 50, 0, 128, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            atlas.add(&solid(9000, 1)),
+            Err(AtlasError::TooLarge {
+                width: 9000,
+                height: 1
+            })
+        );
+    }
+
+    #[test]
+    fn cells_count_row_by_row_and_end_with_the_sheet() {
+        let mut atlas = AtlasBuilder::new(Filter::Nearest);
+        atlas.add(&solid(10, 10)).unwrap();
+        let sheet = atlas.add(&solid(130, 256)).unwrap();
+        let [left, top, ..] = sheet.area;
+        assert_eq!(sheet.cell(8, 16, 17).area, [left + 8, top + 16, 8, 16]);
+        for (width, height, index) in [(8, 16, 256), (8, 16, 0x2026), (0, 16, 1), (131, 1, 0)] {
+            assert!(sheet.cell(width, height, index).is_empty());
+        }
+        assert_eq!(sheet.part(130, 0, 1, 1).size(), Vec2::ZERO);
+        assert_eq!(sheet.part(129, 255, 1, 1).size(), Vec2::ONE);
+    }
+}

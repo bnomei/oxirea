@@ -1,0 +1,358 @@
+//! Follows fingers and the mouse from press to release over the zones a scene showed.
+
+use crate::{
+    Camera, Canvas, Event, Input, Key, MouseButton, PointerId, PointerPhase, Rect, Scene, Time,
+};
+use glam::Vec2;
+
+/// Distance in points a finger may wander before it counts as moving.
+const SLOP: f32 = 8.0;
+/// Seconds until a still finger counts as holding.
+const HOLD: f64 = 0.5;
+
+/// One step of a touch or click, matched to the zone it began on.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Gesture<Z> {
+    /// The zone the finger went down on.
+    pub zone: Z,
+    /// What happened.
+    pub kind: GestureKind,
+    /// Where the finger is, in window points.
+    pub at: Vec2,
+    /// The topmost zone under `at`, such as the slot an item is dropped on.
+    pub over: Option<Z>,
+    /// Tells two fingers on the same zone apart.
+    pub pointer: PointerId,
+}
+
+/// A step in the life of a touch. Every [`GestureKind::Press`] is followed by exactly one
+/// `Tap`, `Drop` or `Cancel`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum GestureKind {
+    /// The finger went down.
+    Press,
+    /// It lifted on the zone without a drag or hold.
+    Tap,
+    /// It rested on the zone for half a second.
+    Hold,
+    /// It moved by this distance since the previous `Drag`. Together they add up to the whole
+    /// movement. Only drag zones report it.
+    Drag(Vec2),
+    /// It lifted after a drag or a hold.
+    Drop,
+    /// It slid off a tap zone before lifting, or the system took it away. Undo what the press
+    /// began.
+    Cancel,
+}
+
+/// How a zone should look right now. All zero for a zone nobody touches.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Feel {
+    /// One while the mouse or a finger is on the zone.
+    pub hover: f32,
+    /// One while letting go would tap.
+    pub press: f32,
+    /// Runs from zero to one until the touch becomes a hold.
+    pub hold: f32,
+}
+
+/// Matches fingers and the primary mouse button to zones.
+///
+/// Each frame, call [`Touch::update`], react to [`Touch::gestures`], record a scene and show it
+/// with [`Touch::draw`]. Call [`Touch::consume`] once the game has reacted; a game with a fixed
+/// step does so inside a step, and gestures wait until one runs.
+#[derive(Clone, Debug)]
+pub struct Touch<Z> {
+    gestures: Vec<Gesture<Z>>,
+    contacts: Vec<Contact<Z>>,
+    touched: Vec<Z>,
+    keys: Vec<Key>,
+    shown: Vec<Shown<Z>>,
+    /// Whether `shown` was already matched against input, so the next drawing replaces it.
+    read: bool,
+    hovered: Option<Z>,
+    now: f64,
+    stirred: bool,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct Contact<Z> {
+    id: PointerId,
+    zone: Z,
+    area: Rect,
+    start: Vec2,
+    at: Vec2,
+    /// Position already reported through drags.
+    told: Vec2,
+    since: f64,
+    drags: bool,
+    dragged: bool,
+    /// Left a tap zone at least once. It can still tap on return, but never hold.
+    strayed: bool,
+    held: bool,
+    /// Not yet seen by a consumed frame.
+    fresh: bool,
+}
+
+impl<Z> Contact<Z> {
+    fn inside(&self) -> bool {
+        self.area.inset(-SLOP).contains(self.at)
+    }
+
+    fn still(&self) -> bool {
+        !self.dragged && !self.strayed
+    }
+}
+
+/// A zone in window points.
+#[derive(Copy, Clone, Debug)]
+struct Shown<Z> {
+    zone: Z,
+    area: Rect,
+    drags: bool,
+    rank: (i32, u32),
+}
+
+impl<Z> Default for Touch<Z> {
+    fn default() -> Self {
+        Self {
+            gestures: Vec::new(),
+            contacts: Vec::new(),
+            touched: Vec::new(),
+            keys: Vec::new(),
+            shown: Vec::new(),
+            read: false,
+            hovered: None,
+            now: 0.0,
+            stirred: false,
+        }
+    }
+}
+
+impl<Z: Copy + PartialEq> Touch<Z> {
+    /// Draws `scene` on the window and makes its zones touchable. What is drawn last is on top.
+    pub fn draw(&mut self, window: &mut Canvas<'_>, scene: &Scene<Z>, camera: Camera) {
+        if std::mem::take(&mut self.read) {
+            self.shown.clear();
+        }
+        let first = self.shown.len();
+        for zone in &scene.zones {
+            let corner = camera.to_canvas(zone.area.origin());
+            let opposite = camera.to_canvas(zone.area.origin() + zone.area.size());
+            let area = Rect::from_origin_size(corner, opposite - corner);
+            if let Some(area) = area.intersection(&camera.viewport) {
+                self.shown.push(Shown {
+                    zone: zone.name,
+                    area,
+                    drags: zone.drags,
+                    rank: zone.rank,
+                });
+            }
+        }
+        let shown = &mut self.shown[first..];
+        if !shown.is_sorted_by_key(|shown| shown.rank) {
+            shown.sort_unstable_by_key(|shown| shown.rank);
+        }
+        window.draw(scene, camera);
+    }
+
+    /// Matches this frame's events against what [`Touch::draw`] last showed. Without a drawing
+    /// since the previous update there is nothing to touch.
+    pub fn update(&mut self, input: &Input, time: Time) {
+        if std::mem::replace(&mut self.read, true) {
+            self.shown.clear();
+        }
+        self.now = time.elapsed;
+        self.stirred = false;
+        for event in input.events() {
+            match event {
+                Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                } => self.keys.push(*key),
+                Event::Pointer(pointer) => self.point(pointer.id, pointer.phase, pointer.position),
+                _ => {}
+            }
+        }
+        // Contacts that ended while this `Touch` was not updated, as on another screen.
+        for index in (0..self.contacts.len()).rev() {
+            let id = self.contacts[index].id;
+            if !input.contacts().iter().any(|contact| contact.id == id) {
+                self.end(index, GestureKind::Cancel);
+            }
+        }
+        for index in 0..self.contacts.len() {
+            let contact = &mut self.contacts[index];
+            if contact.still() && !contact.held && self.now - contact.since >= HOLD {
+                contact.held = true;
+                let contact = *contact;
+                self.report(&contact, GestureKind::Hold);
+            }
+        }
+        self.hovered = input
+            .mouse()
+            .and_then(|at| self.hit(at))
+            .map(|hit| hit.zone);
+    }
+
+    fn point(&mut self, id: PointerId, phase: PointerPhase, at: Vec2) {
+        if matches!(
+            id,
+            PointerId::Mouse(MouseButton::Right | MouseButton::Middle)
+        ) {
+            return;
+        }
+        let known = self.contacts.iter().position(|contact| contact.id == id);
+        match (phase, known) {
+            (PointerPhase::Down, stale) => {
+                if let Some(index) = stale {
+                    self.end(index, GestureKind::Cancel);
+                }
+                let Some(hit) = self.hit(at) else {
+                    return;
+                };
+                let contact = Contact {
+                    id,
+                    zone: hit.zone,
+                    area: hit.area,
+                    start: at,
+                    at,
+                    told: at,
+                    since: self.now,
+                    drags: hit.drags,
+                    dragged: false,
+                    strayed: false,
+                    held: false,
+                    fresh: true,
+                };
+                self.contacts.push(contact);
+                self.touched.push(hit.zone);
+                self.report(&contact, GestureKind::Press);
+            }
+            (PointerPhase::Move, Some(index)) => self.follow(index, at),
+            (PointerPhase::Up, Some(index)) => {
+                self.follow(index, at);
+                let contact = &self.contacts[index];
+                let kind = match (contact.dragged, contact.inside(), contact.held) {
+                    (true, ..) | (_, true, true) => GestureKind::Drop,
+                    (_, true, false) => GestureKind::Tap,
+                    (_, false, _) => GestureKind::Cancel,
+                };
+                self.end(index, kind);
+            }
+            (PointerPhase::Cancel, Some(index)) => self.end(index, GestureKind::Cancel),
+            _ => {}
+        }
+    }
+
+    fn follow(&mut self, index: usize, at: Vec2) {
+        let contact = &mut self.contacts[index];
+        contact.at = at;
+        contact.dragged |= contact.drags && at.distance(contact.start) > SLOP;
+        contact.strayed |= !contact.drags && !contact.inside();
+        let by = at - contact.told;
+        if contact.dragged && by != Vec2::ZERO {
+            contact.told = at;
+            let contact = *contact;
+            self.report(&contact, GestureKind::Drag(by));
+        }
+    }
+
+    fn end(&mut self, index: usize, kind: GestureKind) {
+        let contact = self.contacts.remove(index);
+        self.report(&contact, kind);
+    }
+
+    fn report(&mut self, contact: &Contact<Z>, kind: GestureKind) {
+        self.stirred = true;
+        self.gestures.push(Gesture {
+            zone: contact.zone,
+            kind,
+            at: contact.at,
+            over: self.hit(contact.at).map(|hit| hit.zone),
+            pointer: contact.id,
+        });
+    }
+
+    fn hit(&self, at: Vec2) -> Option<Shown<Z>> {
+        let topmost = self.shown.iter().rev();
+        topmost.copied().find(|shown| shown.area.contains(at))
+    }
+
+    /// Everything that happened since the last [`Touch::consume`], oldest first.
+    pub fn gestures(&self) -> &[Gesture<Z>] {
+        &self.gestures
+    }
+
+    /// Whether `zone` was tapped since the last [`Touch::consume`].
+    pub fn tapped(&self, zone: Z) -> bool {
+        self.gestures
+            .iter()
+            .any(|gesture| gesture.zone == zone && gesture.kind == GestureKind::Tap)
+    }
+
+    /// Whether a finger was on `zone` at any time since the last [`Touch::consume`], even if it
+    /// came and went within one frame.
+    pub fn touched(&self, zone: Z) -> bool {
+        self.touched.contains(&zone)
+    }
+
+    /// Whether a finger went down on `zone` before the last [`Touch::consume`] and still rests
+    /// there.
+    pub fn holding(&self, zone: Z) -> bool {
+        self.contacts
+            .iter()
+            .any(|contact| contact.zone == zone && !contact.fresh && contact.still())
+    }
+
+    /// Whether `key` went down since the last [`Touch::consume`], however frames and steps line
+    /// up.
+    pub fn pressed(&self, key: Key) -> bool {
+        self.keys.contains(&key)
+    }
+
+    /// The topmost zone under the mouse.
+    pub fn hovered(&self) -> Option<Z> {
+        self.hovered
+    }
+
+    /// How `zone` should look right now.
+    pub fn feel(&self, zone: Z) -> Feel {
+        let Some(contact) = self.contacts.iter().find(|contact| contact.zone == zone) else {
+            return Feel {
+                hover: f32::from(self.hovered == Some(zone)),
+                ..Feel::default()
+            };
+        };
+        let held = if contact.still() {
+            ((self.now - contact.since) / HOLD).min(1.0) as f32
+        } else {
+            0.0
+        };
+        Feel {
+            hover: 1.0,
+            press: f32::from(contact.drags || contact.inside()),
+            hold: held,
+        }
+    }
+
+    /// Whether something just happened or a finger is still down. Keep drawing while it is, so
+    /// holds are noticed and a pressed zone can animate.
+    pub fn moving(&self) -> bool {
+        self.stirred || !self.contacts.is_empty()
+    }
+
+    /// Forgets gestures and keys the game has reacted to. Fingers that are still down stay
+    /// known.
+    pub fn consume(&mut self) {
+        self.gestures.clear();
+        self.keys.clear();
+        self.touched.clear();
+        for contact in &mut self.contacts {
+            contact.fresh = false;
+            self.touched.push(contact.zone);
+        }
+    }
+}

@@ -1,0 +1,280 @@
+//! The contract between recorded frames and a graphics API.
+//!
+//! A backend owns GPU copies of textures and paints complete [`Recording`]s. It never sees the
+//! public API: slots are live, ranges are in bounds and scissors lie inside their attachment,
+//! because [`Graphics`](crate::Graphics) guarantees it.
+//!
+//! Attachments and textures both have their origin at the top left. Any flip an API needs stays
+//! inside its backend.
+
+use std::fmt;
+
+#[cfg(feature = "testkit")]
+pub(crate) mod blind;
+#[cfg(target_os = "linux")]
+pub(crate) mod egl;
+#[cfg(target_os = "linux")]
+pub(crate) mod gl;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) mod metal;
+
+/// Shader functions both backends compile, in the part of GLSL that Metal shares.
+pub(crate) const SHARED_SHADER: &str = include_str!("shared.glsl");
+
+/// One sprite, glyph or shape. The vertex shader turns it into four corners.
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[repr(C)]
+pub(crate) struct Instance {
+    /// Center in scene units.
+    pub center: [f32; 2],
+    /// Half the size in scene units. Negative values mirror a picture.
+    pub half: [f32; 2],
+    /// Texel rectangle of a picture, or the packed outline of a shape.
+    pub data: [u16; 4],
+    /// Clockwise turn in radians.
+    pub angle: f32,
+    /// Straight-alpha color.
+    pub color: [u8; 4],
+    /// A `paint` constant in the low bits, then its flag, then a page or side count.
+    pub paint: u32,
+}
+
+/// One corner of a free quad.
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[repr(C)]
+pub(crate) struct Vertex {
+    /// Position in scene units.
+    pub at: [f32; 2],
+    /// Texel on the page, or the offset from the middle of a stroke.
+    pub texel: [f32; 2],
+    /// Texel rectangle the picture may not leave.
+    pub bounds: [u16; 4],
+    /// Straight-alpha color.
+    pub color: [u8; 4],
+    /// Same layout as [`Instance::paint`].
+    pub paint: u32,
+}
+
+/// Values of the low four bits of `paint`. `shared.glsl` repeats them.
+pub(crate) mod paint {
+    pub(crate) const PICTURE: u32 = 0;
+    pub(crate) const GLYPH: u32 = 1;
+    pub(crate) const SOLID: u32 = 2;
+    pub(crate) const STROKE: u32 = 3;
+    pub(crate) const RECT: u32 = 4;
+    pub(crate) const ELLIPSE: u32 = 5;
+    pub(crate) const POLYGON: u32 = 6;
+    pub(crate) const RING: u32 = 7;
+    pub(crate) const ARC: u32 = 8;
+    /// Hard outer edges, so rectangles that touch show no seam.
+    pub(crate) const CRISP: u32 = 1 << 4;
+    /// Shift for the page of a picture or the sides of a polygon.
+    pub(crate) const EXTRA: u32 = 8;
+}
+
+/// Dense texture index. Reused only after [`Backend::destroy_texture`].
+pub(crate) type TextureSlot = u32;
+/// Dense index of a compiled effect.
+pub(crate) type EffectSlot = u32;
+
+/// How a picture looks between its pixels.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub enum Filter {
+    /// Hard pixel edges, for pixel art.
+    Nearest,
+    /// Smooth, for painted art and photographs.
+    Linear,
+}
+
+/// Premultiplied RGBA8 pages of one size.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TextureDesc {
+    pub width: u32,
+    pub height: u32,
+    pub layers: u32,
+    pub filter: Filter,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Attachment {
+    Window,
+    Texture(TextureSlot),
+}
+
+/// What a batch draws.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Kind {
+    /// `count` instances from [`Recording::instances`].
+    Instances,
+    /// Instances painted by a game's effect, with as many entries in [`Recording::params`].
+    Effect(EffectSlot),
+    /// `count` groups of four corners from [`Recording::vertices`].
+    Quads,
+}
+
+/// A texture as it looked when a batch was recorded.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TextureUse {
+    pub slot: TextureSlot,
+    /// Grows whenever a render target is painted again.
+    pub version: u64,
+}
+
+/// Consecutive items that share GPU state, so one draw call paints them.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Batch {
+    pub kind: Kind,
+    /// `None` when nothing in the batch shows a picture.
+    pub texture: Option<TextureUse>,
+    /// Pixels `[x, y, width, height]`, never empty.
+    pub scissor: [u32; 4],
+    /// Scale and offset from scene units to pixels.
+    pub view: [f32; 4],
+    /// First instance, or first quad.
+    pub first: u32,
+    pub count: u32,
+    /// First entry in [`Recording::params`].
+    pub params: u32,
+}
+
+/// Everything painted onto one attachment. Equal recordings paint equal pixels.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Recording {
+    /// Attachment size in pixels.
+    pub size: [u32; 2],
+    /// Premultiplied color everything starts from.
+    pub clear: [f32; 4],
+    /// Changes when glyph texels are handed out anew.
+    pub glyphs: u32,
+    pub instances: Vec<Instance>,
+    pub vertices: Vec<Vertex>,
+    pub params: Vec<[f32; 4]>,
+    pub batches: Vec<Batch>,
+}
+
+impl Recording {
+    /// Forgets the recording but keeps its memory.
+    pub(crate) fn restart(&mut self, size: [u32; 2], clear: [f32; 4]) {
+        (self.size, self.clear) = (size, clear);
+        self.instances.clear();
+        self.vertices.clear();
+        self.params.clear();
+        self.batches.clear();
+    }
+
+    /// Whether both would paint the same pixels. Compares bytes, so a NaN equals itself and an
+    /// unchanged frame costs one pass over its memory.
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.clear == other.clear
+            && self.glyphs == other.glyphs
+            && self.batches == other.batches
+            && bytes_of(&self.instances) == bytes_of(&other.instances)
+            && bytes_of(&self.vertices) == bytes_of(&other.vertices)
+            && bytes_of(&self.params) == bytes_of(&other.params)
+    }
+}
+
+/// Plain data without padding, safe to hand to a GPU byte by byte.
+///
+/// # Safety
+///
+/// Every byte of the type must always be initialized.
+#[allow(unsafe_code)]
+pub(crate) unsafe trait Plain: Copy {}
+
+const _: () = assert!(size_of::<Instance>() == 36 && size_of::<Vertex>() == 32);
+
+// SAFETY: The assertion above rules out padding: the fields alone add up to these sizes.
+#[allow(unsafe_code)]
+unsafe impl Plain for Instance {}
+// SAFETY: As above.
+#[allow(unsafe_code)]
+unsafe impl Plain for Vertex {}
+// SAFETY: Four floats leave no padding.
+#[allow(unsafe_code)]
+unsafe impl Plain for [f32; 4] {}
+
+/// The memory of `items`.
+#[allow(unsafe_code)]
+pub(crate) fn bytes_of<T: Plain>(items: &[T]) -> &[u8] {
+    // SAFETY: `Plain` promises initialized bytes, and the length covers exactly the slice.
+    unsafe { std::slice::from_raw_parts(items.as_ptr().cast(), size_of_val(items)) }
+}
+
+/// A failed native graphics call, described for a log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct BackendError(pub String);
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Coverage texels of every glyph, one byte each.
+pub(crate) struct GlyphPage<'a> {
+    /// Edge of the square page.
+    pub size: u32,
+    pub pixels: &'a [u8],
+    /// Rows changed since the last upload, or `None` when the page itself is new.
+    pub rows: Option<std::ops::Range<u32>>,
+}
+
+/// Paints recordings with one graphics API.
+pub(crate) trait Backend {
+    /// Longest texture edge in pixels.
+    fn max_texture_size(&self) -> u32;
+
+    /// Creates a picture in an unused slot from premultiplied pages. Each page has rows of
+    /// `stride` pixels and may be shorter than the texture; the rest stays transparent.
+    fn create_pictures(
+        &mut self,
+        slot: TextureSlot,
+        desc: TextureDesc,
+        stride: u32,
+        pages: &[Vec<u8>],
+    ) -> Result<(), BackendError>;
+
+    /// Creates a transparent picture that can also be painted onto.
+    fn create_target(&mut self, slot: TextureSlot, desc: TextureDesc) -> Result<(), BackendError>;
+
+    /// Frees a texture. Submitted frames that still use it stay valid.
+    fn destroy_texture(&mut self, slot: TextureSlot);
+
+    /// Compiles an effect into the next slot.
+    fn create_effect(&mut self, name: &str, source: &str) -> Result<(), BackendError>;
+
+    /// Uploads glyph texels. Changed rows only add glyphs, so earlier frames stay valid.
+    fn upload_glyphs(&mut self, page: GlyphPage<'_>) -> Result<(), BackendError>;
+
+    /// Starts a submission. Waits when the GPU is too far behind.
+    fn begin(&mut self);
+
+    /// Paints one attachment. Returns `false` when the system has no surface for it right now.
+    fn paint(
+        &mut self,
+        attachment: Attachment,
+        recording: &Recording,
+    ) -> Result<bool, BackendError>;
+
+    /// Hands the painted passes to the GPU and shows the window if it was among them.
+    fn end(&mut self);
+
+    /// Waits until everything submitted is painted.
+    #[cfg(feature = "testkit")]
+    fn finish(&mut self);
+
+    /// Waits for submitted work and copies a target's premultiplied RGBA bytes, top row first.
+    fn read_target(&mut self, slot: TextureSlot) -> Result<Vec<u8>, BackendError>;
+}
+
+/// The part of a shader error that names the game's line, or the whole text.
+pub(crate) fn shader_error(name: &str, log: &str) -> BackendError {
+    let mut lines = log.lines().filter(|line| line.contains("error"));
+    let detail = match lines.next() {
+        Some(first) => lines.fold(first.to_owned(), |all, line| format!("{all}\n{line}")),
+        None => log.trim_end_matches('\0').trim().to_owned(),
+    };
+    BackendError(format!("effect {name}: {detail}"))
+}

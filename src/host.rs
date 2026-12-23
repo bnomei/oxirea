@@ -1,0 +1,394 @@
+//! The frame a game sees, and the loop every platform drives it with.
+
+use crate::{Camera, Event, Graphics, GraphicsError, Image, Input, Rect};
+use glam::Vec2;
+use std::error::Error;
+use std::ffi::c_void;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Why a game could not start. Any error converts into it with `?`.
+pub type StartError = Box<dyn Error + Send + Sync>;
+
+/// The window a game asks for.
+#[derive(Clone, Debug)]
+pub struct Config {
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    pub(crate) title: String,
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    pub(crate) size: Vec2,
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    pub(crate) icon: Option<Image>,
+}
+
+impl Config {
+    /// A window with this title and size in points. iOS fills the screen instead.
+    pub fn new(title: &str, width: u32, height: u32) -> Self {
+        Self {
+            title: title.to_owned(),
+            size: Vec2::new(width.max(1) as f32, height.max(1) as f32),
+            icon: None,
+        }
+    }
+
+    /// Shows `icon` in the Dock or task bar while the game runs. Apps in a bundle bring their
+    /// own.
+    #[must_use]
+    pub fn with_icon(self, icon: Image) -> Self {
+        Self {
+            icon: Some(icon),
+            ..self
+        }
+    }
+}
+
+/// What the host does after a frame.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Flow {
+    /// Draw again at the next display refresh.
+    Continue,
+    /// Rest until input, a window change or a [`Waker`].
+    Wait,
+    /// Like `Wait`, but no longer than this.
+    WaitFor(Duration),
+    /// End the game. iOS apps do not end themselves, so there it is the same as `Wait`.
+    Exit,
+}
+
+/// Ends a wait from any thread, such as a network worker with news.
+#[derive(Clone)]
+pub struct Waker(Arc<dyn Fn() + Send + Sync>);
+
+impl Waker {
+    pub(crate) fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(wake))
+    }
+
+    /// Draws a frame soon. Harmless while the game is drawing anyway.
+    pub fn wake(&self) {
+        (self.0)();
+    }
+}
+
+impl fmt::Debug for Waker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Waker")
+    }
+}
+
+/// Clock of one frame.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Time {
+    /// Seconds since the previous frame. At most a tenth of a second, and one ordinary frame
+    /// after a rest or suspension, so nothing jumps.
+    pub delta: f32,
+    /// Seconds since the first frame, rests included. Stands still while suspended.
+    pub elapsed: f64,
+}
+
+/// The visible area.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Screen {
+    /// Size in points.
+    pub size: Vec2,
+    /// Pixels per point.
+    pub scale: f32,
+    /// The part in points that no notch, corner or system bar covers.
+    pub safe_area: Rect,
+    /// Whether the window receives keys.
+    pub focused: bool,
+}
+
+impl Screen {
+    /// The whole screen in points.
+    pub fn bounds(&self) -> Rect {
+        Rect::from_origin_size(Vec2::ZERO, self.size)
+    }
+
+    /// Shows points as they are.
+    pub fn camera(&self) -> Camera {
+        Camera::new(self.bounds(), self.bounds())
+    }
+
+    pub(crate) fn pixels(&self) -> [u32; 2] {
+        (self.size * self.scale)
+            .round()
+            .to_array()
+            .map(|edge| edge as u32)
+    }
+}
+
+/// Everything a game can use during one frame.
+#[derive(Debug)]
+pub struct Frame<'a> {
+    /// The clock.
+    pub time: Time,
+    /// The visible area.
+    pub screen: Screen,
+    /// What the player did.
+    pub input: &'a Input,
+    /// Loads and draws pictures.
+    pub graphics: &'a mut Graphics,
+    /// Requests to the system.
+    pub host: &'a mut Host,
+}
+
+/// Requests to the system. They take effect after the frame.
+#[derive(Debug)]
+pub struct Host {
+    waker: Waker,
+    view: *mut c_void,
+    pub(crate) keep_open: bool,
+    pub(crate) copied: Option<String>,
+    pub(crate) paste: bool,
+    pub(crate) resize: Option<Vec2>,
+}
+
+impl Host {
+    pub(crate) fn new(waker: Waker, view: *mut c_void) -> Self {
+        Self {
+            waker,
+            view,
+            keep_open: false,
+            copied: None,
+            paste: false,
+            resize: None,
+        }
+    }
+
+    /// A handle that ends a wait from any thread.
+    pub fn waker(&self) -> Waker {
+        self.waker.clone()
+    }
+
+    /// Refuses the [`Event::CloseRequested`] of this frame.
+    pub fn keep_open(&mut self) {
+        self.keep_open = true;
+    }
+
+    /// Puts text on the clipboard.
+    pub fn copy(&mut self, text: &str) {
+        self.copied = Some(text.to_owned());
+    }
+
+    /// Asks for the clipboard's text. The answer arrives later as [`Event::Pasted`].
+    pub fn request_paste(&mut self) {
+        self.paste = true;
+    }
+
+    /// Gives the window's contents this size in points. The system may refuse, and iOS always
+    /// does.
+    pub fn resize(&mut self, width: f32, height: f32) {
+        self.resize = Some(Vec2::new(width, height).max(Vec2::ONE));
+    }
+
+    /// The `NSView`, `UIView` or X11 window id, for sheets and forms the game owns. Null on a
+    /// test stage.
+    pub fn native_view(&self) -> *mut c_void {
+        self.view
+    }
+}
+
+/// The game could not start or go on.
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum RunError {
+    /// The system offers no window or no usable GPU.
+    System(String),
+    /// The game's own start failed.
+    Start(StartError),
+    /// Drawing failed while the game was running.
+    Graphics(GraphicsError),
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::System(detail) => write!(f, "no window or graphics: {detail}"),
+            Self::Start(error) => write!(f, "game could not start: {error}"),
+            Self::Graphics(error) => write!(f, "game stopped: {error}"),
+        }
+    }
+}
+
+impl Error for RunError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::System(_) => None,
+            Self::Start(error) => Some(&**error),
+            Self::Graphics(error) => Some(error),
+        }
+    }
+}
+
+/// Opens a window and runs a game in it until it exits.
+///
+/// `start` loads what the game needs and returns the closure that draws each frame. Call `run`
+/// from the main thread.
+///
+/// On iOS it never returns, and a failure ends the app with its message in the crash log. On
+/// macOS the process also ends without returning when the user logs out or quits from the Dock.
+/// Both arrive as [`Event::Suspended`] or [`Event::CloseRequested`] first, so save there.
+///
+/// # Errors
+///
+/// Returns an error when the system has no window or GPU to offer, when `start` fails, or when
+/// drawing fails later on.
+///
+/// # Examples
+///
+/// ```no_run
+/// use oxirea::prelude::*;
+///
+/// fn main() -> Result<(), RunError> {
+///     oxirea::run(Config::new("Hello", 640, 360), |_graphics| {
+///         let mut scene: Scene = Scene::default();
+///         Ok(move |frame: &mut Frame<'_>| {
+///             scene.clear();
+///             scene.shape(frame.screen.bounds().center(), Shape::circle(40.0, Color::WHITE));
+///             let camera = frame.screen.camera();
+///             frame.graphics.window(Color::hex(0x1C2433)).draw(&scene, camera);
+///             Flow::Wait
+///         })
+///     })
+/// }
+/// ```
+pub fn run<F>(
+    config: Config,
+    start: impl FnOnce(&mut Graphics) -> Result<F, StartError> + 'static,
+) -> Result<(), RunError>
+where
+    F: FnMut(&mut Frame<'_>) -> Flow + 'static,
+{
+    crate::platform::run(
+        config,
+        Box::new(move |graphics| Ok(Box::new(start(graphics)?) as Box<Game>)),
+    )
+}
+
+pub(crate) type Game = dyn FnMut(&mut Frame<'_>) -> Flow;
+pub(crate) type Start = dyn FnOnce(&mut Graphics) -> Result<Box<Game>, StartError>;
+
+/// Longest step a game sees.
+const LONGEST_DELTA: f64 = 0.1;
+/// Step after a rest, when the time since the last frame says nothing.
+const ORDINARY_DELTA: f64 = 1.0 / 60.0;
+
+/// Everything around a game's frames that is the same on every platform.
+pub(crate) struct Runner {
+    pub(crate) graphics: Graphics,
+    pub(crate) host: Host,
+    pub(crate) screen: Screen,
+    input: Input,
+    /// Events for the next frame.
+    pub(crate) events: Vec<Event>,
+    clock: Clock,
+}
+
+#[derive(Default)]
+struct Clock {
+    /// Time of the last frame on the platform's clock.
+    last: Option<f64>,
+    elapsed: f64,
+    rested: bool,
+    suspended: bool,
+}
+
+impl Clock {
+    fn tick(&mut self, now: f64) -> Time {
+        let Some(last) = self.last.replace(now) else {
+            return Time::default();
+        };
+        let passed = (now - last).max(0.0);
+        let delta = if self.rested || self.suspended {
+            passed.min(ORDINARY_DELTA)
+        } else {
+            passed.min(LONGEST_DELTA)
+        };
+        self.elapsed += if self.suspended { delta } else { passed };
+        Time {
+            delta: delta as f32,
+            elapsed: self.elapsed,
+        }
+    }
+}
+
+/// What the platform does after a frame.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Next {
+    Continue,
+    Rest(Option<Duration>),
+    Exit,
+}
+
+impl Runner {
+    pub(crate) fn new(graphics: Graphics, host: Host, screen: Screen) -> Self {
+        Self {
+            graphics,
+            host,
+            screen,
+            input: Input::default(),
+            events: Vec::new(),
+            clock: Clock::default(),
+        }
+    }
+
+    /// Whether the game is suspended and none of the waiting events ends that. Everything else
+    /// waits until then.
+    pub(crate) fn is_asleep(&self) -> bool {
+        let wakes = |event: &Event| matches!(event, Event::Resumed | Event::CloseRequested);
+        self.clock.suspended && !self.events.iter().any(wakes)
+    }
+
+    /// Runs one frame at `now` seconds on a clock that never goes back. Returns what comes next
+    /// and whether the window shows a new picture.
+    pub(crate) fn frame(
+        &mut self,
+        now: f64,
+        game: &mut dyn FnMut(&mut Frame<'_>) -> Flow,
+    ) -> Result<(Next, bool), GraphicsError> {
+        for event in &self.events {
+            if let Event::Focused(focused) = event {
+                self.screen.focused = *focused;
+            }
+        }
+        let changed = self.events.iter().rev().find_map(|event| match event {
+            Event::Suspended => Some(true),
+            Event::Resumed => Some(false),
+            _ => None,
+        });
+        let suspended = changed.unwrap_or(self.clock.suspended);
+        self.input.advance(&mut self.events);
+        let time = self.clock.tick(now);
+        self.host.keep_open = false;
+        self.graphics
+            .begin_frame(self.screen.pixels(), self.screen.scale);
+        let flow = game(&mut Frame {
+            time,
+            screen: self.screen,
+            input: &self.input,
+            graphics: &mut self.graphics,
+            host: &mut self.host,
+        });
+        let closing = self.input.close_requested() && !self.host.keep_open;
+        let flow = if closing { Flow::Exit } else { flow };
+        self.clock.suspended = suspended;
+        if suspended {
+            // The GPU is off limits in the background, and nobody would see the picture.
+            self.clock.rested = false;
+            let exits = flow == Flow::Exit;
+            return Ok((if exits { Next::Exit } else { Next::Rest(None) }, false));
+        }
+        let painted = self.graphics.end_frame()?;
+        let next = match flow {
+            Flow::Exit => Next::Exit,
+            _ if self.graphics.is_incomplete() => Next::Continue,
+            Flow::Continue => Next::Continue,
+            Flow::Wait => Next::Rest(None),
+            Flow::WaitFor(time) => Next::Rest(Some(time)),
+        };
+        self.clock.rested = matches!(next, Next::Rest(_));
+        Ok((next, painted))
+    }
+}

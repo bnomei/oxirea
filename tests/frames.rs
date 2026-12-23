@@ -1,0 +1,171 @@
+//! When frames run, what clock they see, and which of them reach the screen.
+
+use oxirea::prelude::*;
+use oxirea::testkit::Stage;
+use std::time::Duration;
+
+/// Shows one square through a cached target. `inner` colors the target, `outer` the window.
+struct Cached {
+    target: Target,
+    inner: Scene,
+    page: Scene,
+}
+
+impl Cached {
+    fn new(stage: &mut Stage) -> Self {
+        let target = stage.graphics().create_target(8, 8, Filter::Nearest);
+        Self {
+            target: target.unwrap(),
+            inner: Scene::new(),
+            page: Scene::new(),
+        }
+    }
+
+    fn frame(&mut self, stage: &mut Stage, inner: Color, clear: Color) -> bool {
+        let area = Rect::new(0.0, 0.0, 8.0, 8.0);
+        self.inner.clear();
+        self.inner.panel(area, 0.0, inner);
+        self.page.clear();
+        self.page
+            .sprite((4.0, 4.0), Sprite::new(self.target.region()));
+        stage.frame(1.0 / 60.0, &mut |frame| {
+            let graphics = &mut *frame.graphics;
+            graphics
+                .target(self.target, Color::BLACK)
+                .draw(&self.inner, Camera::new(area, area));
+            graphics
+                .window(clear)
+                .draw(&self.page, frame.screen.camera());
+            Flow::Continue
+        });
+        stage.painted()
+    }
+}
+
+#[test]
+fn a_frame_that_looks_the_same_is_not_painted_again() {
+    let mut stage = Stage::new(16.0, 16.0).unwrap();
+    let mut cached = Cached::new(&mut stage);
+    let (red, blue) = (Color::rgb(255, 0, 0), Color::rgb(0, 0, 255));
+    assert!(cached.frame(&mut stage, red, Color::WHITE));
+    assert!(!cached.frame(&mut stage, red, Color::WHITE));
+    assert!(
+        cached.frame(&mut stage, red, Color::BLACK),
+        "the clear color"
+    );
+    // The window's own recording stays equal; only the picture it shows is new.
+    assert!(cached.frame(&mut stage, blue, Color::BLACK), "a target");
+    assert_eq!(stage.picture().unwrap().pixel(4, 4), Some(blue));
+    assert!(!cached.frame(&mut stage, blue, Color::BLACK));
+    stage.screen().size = vec2(20.0, 16.0);
+    assert!(cached.frame(&mut stage, blue, Color::BLACK), "the size");
+    assert_eq!(stage.picture().unwrap().width(), 20);
+}
+
+#[test]
+fn a_frame_without_the_window_keeps_the_last_picture() {
+    let mut stage = Stage::new(4.0, 4.0).unwrap();
+    stage.frame(0.0, &mut |frame| {
+        frame.graphics.window(Color::rgb(1, 2, 3));
+        Flow::Wait
+    });
+    assert_eq!(stage.frame(0.0, &mut |_| Flow::Wait), Flow::Wait);
+    assert!(!stage.painted());
+    assert_eq!(
+        stage.picture().unwrap().pixel(0, 0),
+        Some(Color::rgb(1, 2, 3))
+    );
+}
+
+#[test]
+fn the_clock_never_jumps() {
+    let mut stage = Stage::blind(4.0, 4.0);
+    let mut tick = |delta: f32, flow: Flow, event: Option<Event>| {
+        if let Some(event) = event {
+            stage.send(event);
+        }
+        let mut time = Time::default();
+        stage.frame(delta, &mut |frame| {
+            time = frame.time;
+            flow
+        });
+        (
+            (time.delta * 1000.0).round(),
+            (time.elapsed * 1000.0).round(),
+        )
+    };
+    assert_eq!(tick(5.0, Flow::Continue, None), (0.0, 0.0));
+    assert_eq!(tick(0.020, Flow::Continue, None), (20.0, 20.0));
+    assert_eq!(tick(3.0, Flow::Wait, None), (100.0, 3020.0), "a stall");
+    assert_eq!(tick(2.0, Flow::Continue, None), (17.0, 5020.0), "a rest");
+    let suspended = tick(0.010, Flow::Continue, Some(Event::Suspended));
+    assert_eq!(suspended, (10.0, 5030.0));
+    let resumed = tick(900.0, Flow::Continue, Some(Event::Resumed));
+    assert_eq!(resumed, (17.0, 5047.0), "minutes in the background");
+}
+
+#[test]
+fn a_suspended_game_saves_but_neither_paints_nor_continues() {
+    let mut stage = Stage::new(4.0, 4.0).unwrap();
+    let mut saved = false;
+    let mut game = |frame: &mut Frame<'_>| {
+        saved |= frame.input.events().contains(&Event::Suspended);
+        frame.graphics.window(Color::WHITE);
+        Flow::Continue
+    };
+    stage.send(Event::Suspended);
+    assert_eq!(stage.frame(0.0, &mut game), Flow::Wait);
+    assert!(!stage.painted());
+    stage.send(Event::Pasted(None));
+    assert_eq!(stage.frame(0.0, &mut game), Flow::Wait);
+    assert!(!stage.painted(), "nothing but its return ends a suspension");
+    stage.send(Event::Resumed);
+    assert_eq!(stage.frame(0.0, &mut game), Flow::Continue);
+    assert!(saved && stage.painted());
+}
+
+#[test]
+fn closing_ends_the_game_unless_it_refuses() {
+    let mut stage = Stage::blind(4.0, 4.0);
+    stage.send(Event::CloseRequested);
+    let kept = stage.frame(0.0, &mut |frame| {
+        assert!(frame.input.close_requested());
+        frame.host.keep_open();
+        Flow::Continue
+    });
+    assert_eq!(kept, Flow::Continue);
+    stage.send(Event::CloseRequested);
+    assert_eq!(stage.frame(0.0, &mut |_| Flow::Wait), Flow::Exit);
+    let pause = Flow::WaitFor(Duration::from_secs(1));
+    assert_eq!(stage.frame(0.0, &mut |_| pause), pause);
+    stage.send(Event::Suspended);
+    assert_eq!(stage.frame(0.0, &mut |_| pause), Flow::Wait);
+    stage.send(Event::CloseRequested);
+    let closed = stage.frame(0.0, &mut |_| pause);
+    assert_eq!(closed, Flow::Exit, "a minimized window can be closed");
+}
+
+#[test]
+fn a_full_glyph_page_starts_over_with_the_next_frame() {
+    let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
+    let mut stage = Stage::new(64.0, 64.0).unwrap();
+    let mut scene = Scene::new();
+    let mut show = |sizes: std::ops::Range<u32>, stage: &mut Stage| {
+        scene.clear();
+        for size in sizes {
+            let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@&%$";
+            scene.text(&font, alphabet, (-9000.0, 0.0), size as f32, Color::BLACK);
+        }
+        scene.text(&font, "H", (10.0, 60.0), 64.0, Color::BLACK);
+        let flow = stage.frame(0.0, &mut |frame| {
+            let camera = frame.screen.camera();
+            frame.graphics.window(Color::WHITE).draw(&scene, camera);
+            Flow::Wait
+        });
+        let picture = stage.picture().unwrap();
+        (flow, picture.pixels().contains(&0))
+    };
+    // More than sixteen million texels of glyphs: the last letter finds no room.
+    assert_eq!(show(190..256, &mut stage), (Flow::Continue, false));
+    assert_eq!(show(0..0, &mut stage), (Flow::Wait, true));
+}
