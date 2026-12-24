@@ -197,12 +197,7 @@ impl Graphics {
             layers: atlas.pages.len().max(1) as u32,
             filter: atlas.filter,
         };
-        let row = atlas.stride as usize * 4;
-        let pages = atlas.pages.into_iter().map(|mut page| {
-            page.pixels.truncate(height as usize * row);
-            page.pixels
-        });
-        let pages: Vec<_> = pages.collect();
+        let pages: Vec<_> = atlas.pages.into_iter().map(|page| page.pixels).collect();
         let slot = self.free_slot();
         self.backend
             .create_pictures(slot, desc, atlas.stride, &pages)?;
