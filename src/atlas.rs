@@ -311,13 +311,14 @@ impl Page {
 /// right on such pixels: a transparent neighbor then adds no color of its own.
 fn premultiply(from: &[u8], to: &mut [u8]) {
     for (to, from) in to.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
-        let a = u32::from(from[3]);
-        // Exact for every byte pair: `(v + 128) * 257 >> 16` divides by 255 with rounding.
-        let scale = |c: u8| (((u32::from(c) * a + 128) * 257) >> 16) as u8;
-        to[0] = scale(from[0]);
-        to[1] = scale(from[1]);
-        to[2] = scale(from[2]);
-        to[3] = from[3];
+        let a = u16::from(from[3]);
+        // Divides by 255 with rounding, exact for every byte pair. All four channels take the
+        // same steps in 16 bits, so the compiler handles several pixels at once.
+        let scaled = [from[0], from[1], from[2], 255].map(|c| {
+            let product = u16::from(c) * a + 128;
+            ((product + (product >> 8)) >> 8) as u8
+        });
+        to.copy_from_slice(&scaled);
     }
 }
 
