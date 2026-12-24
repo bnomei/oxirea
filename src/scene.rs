@@ -501,7 +501,7 @@ impl Tape {
         self.start(kind, texture, first);
     }
 
-    #[cold]
+    #[inline]
     fn start(&mut self, kind: RunKind, texture: Option<TextureId>, first: usize) {
         self.runs.push(Run {
             kind,
