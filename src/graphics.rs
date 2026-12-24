@@ -653,7 +653,7 @@ impl Graphics {
         onto: Attachment,
         recording: &mut Recording,
     ) {
-        let Some(scissor) = lens.scissor(run.clip) else {
+        let Some(scissor) = lens.scissor(tape.clip(run.clip)) else {
             return;
         };
         let texture = match run.texture {

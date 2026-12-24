@@ -222,7 +222,7 @@ impl<Z> Scene<Z> {
         let place = self.tape.place;
         let mut area =
             Rect::from_origin_size(place.point(rect.origin()), rect.size() * place.scale);
-        if let Some(clip) = self.tape.clip {
+        if let Some(clip) = self.tape.clip(self.tape.clip) {
             let Some(visible) = area.intersection(&clip) else {
                 return;
             };
@@ -276,7 +276,8 @@ pub(crate) enum RunKind {
 pub(crate) struct Run {
     pub kind: RunKind,
     pub texture: Option<TextureId>,
-    pub clip: Option<Rect>,
+    /// For [`Tape::clip`].
+    pub clip: u32,
     pub order: i32,
     /// Breaks ties between equal orders, so sorting keeps the recording order.
     pub sequence: u32,
@@ -319,18 +320,21 @@ pub(crate) struct Tape {
     pub params: Vec<[f32; 4]>,
     pub fonts: Vec<Font>,
     pub runs: Vec<Run>,
+    /// Every clip a group asked for, cut to those around it.
+    clips: Vec<Rect>,
     /// Whether the outermost runs still need sorting.
     pub unsorted: bool,
     /// Runs before this one belong to other groups and may not grow.
     floor: usize,
     place: Place,
-    clip: Option<Rect>,
+    /// One more than the place of the current clip in `clips`, or zero without one.
+    clip: u32,
 }
 
 /// What a group puts back when it ends.
 pub(crate) struct Outer {
     place: Place,
-    clip: Option<Rect>,
+    clip: u32,
     floor: usize,
     first: usize,
     unsorted: bool,
@@ -344,6 +348,7 @@ impl Default for Tape {
             params: Vec::new(),
             fonts: Vec::new(),
             runs: Vec::new(),
+            clips: Vec::new(),
             unsorted: false,
             floor: 0,
             place: Place {
@@ -351,12 +356,18 @@ impl Default for Tape {
                 offset: Vec2::ZERO,
                 opacity: 1.0,
             },
-            clip: None,
+            clip: 0,
         }
     }
 }
 
 impl Tape {
+    /// What the runs with this number are clipped to, in scene units.
+    #[inline]
+    pub(crate) fn clip(&self, number: u32) -> Option<Rect> {
+        self.clips.get((number as usize).wrapping_sub(1)).copied()
+    }
+
     fn clear(&mut self) {
         let mut empty = Self::default();
         std::mem::swap(&mut empty.instances, &mut self.instances);
@@ -364,11 +375,13 @@ impl Tape {
         std::mem::swap(&mut empty.params, &mut self.params);
         std::mem::swap(&mut empty.fonts, &mut self.fonts);
         std::mem::swap(&mut empty.runs, &mut self.runs);
+        std::mem::swap(&mut empty.clips, &mut self.clips);
         empty.instances.clear();
         empty.vertices.clear();
         empty.params.clear();
         empty.fonts.clear();
         empty.runs.clear();
+        empty.clips.clear();
         *self = empty;
     }
 
@@ -543,9 +556,10 @@ impl Tape {
         let clip = Rect::from_origin_size(place.point(clip.origin()), clip.size() * place.scale);
         // Nothing in common leaves an empty rectangle, which hides everything.
         let clip = self
-            .clip
+            .clip(self.clip)
             .map_or(clip, |outer| outer.intersection(&clip).unwrap_or_default());
-        self.clip = Some(clip);
+        self.clips.push(clip);
+        self.clip = self.clips.len() as u32;
     }
 
     fn leave(&mut self, outer: Outer, order: i32) {
