@@ -800,11 +800,12 @@ impl Graphics {
 /// that could be on a screen.
 #[inline]
 fn nearest(at: Vec2) -> Vec2 {
-    let whole = |v: f32| {
-        let cut = (v + 0.5) as i32;
-        (cut - i32::from(cut as f32 > v + 0.5)) as f32
-    };
-    Vec2::new(whole(at.x), whole(at.y))
+    // Floats this large have no fraction, so adding it rounds, halves towards even numbers.
+    const LARGE: Vec2 = Vec2::splat(12_582_912.0);
+    let even = (at + LARGE) - LARGE;
+    // Halves go up instead, or two letters half a pixel off would drift apart.
+    let up = |even: f32, at: f32| if at - even == 0.5 { even + 1.0 } else { even };
+    Vec2::new(up(even.x, at.x), up(even.y, at.y))
 }
 
 /// Joins `batch` to the last one when a single draw call can paint both.
@@ -823,4 +824,17 @@ fn add_batch(batches: &mut Vec<Batch>, batch: Batch) {
         }
     }
     batches.push(batch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_snap_to_the_nearest_pixel_and_halves_go_up() {
+        for i in -40_000..40_000 {
+            let at = Vec2::new(i as f32 / 8.0, i as f32 * 0.377);
+            assert_eq!(nearest(at), (at + 0.5).floor(), "{at}");
+        }
+    }
 }
