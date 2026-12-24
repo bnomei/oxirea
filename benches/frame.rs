@@ -65,6 +65,30 @@ fn world(bencher: Bencher) {
     });
 }
 
+/// A level ten screens wide, recorded once, with a camera that pans over it.
+#[divan::bench]
+fn wide_level(bencher: Bencher) {
+    let (mut stage, sheet) = stage();
+    let (mut scene, mut left) = (Scene::<()>::new(), 0.0);
+    for i in 0..10_000u16 {
+        let at = vec2(f32::from(i / 25), f32::from(i % 25)) * 32.0 + 16.0;
+        let tile = Sprite::new(sheet.cell(16, 16, i % 64));
+        scene.sprite(at, tile.with_size((32.0, 32.0)));
+    }
+    bencher.bench_local(|| {
+        left = (left + 5.0) % (9.0 * SCREEN.x);
+        stage.frame(1.0 / 60.0, &mut |frame| {
+            let camera = Camera::new(
+                Rect::new(left, 0.0, SCREEN.x, SCREEN.y),
+                frame.screen.bounds(),
+            );
+            frame.graphics.window(Color::BLACK).draw(&scene, camera);
+            Flow::Continue
+        });
+        stage.finish();
+    });
+}
+
 /// Sprites and strokes in turn, so nothing can share a draw call.
 #[divan::bench(args = [100, 1_000])]
 fn draw_calls(bencher: Bencher, count: usize) {
