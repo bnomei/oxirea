@@ -186,6 +186,8 @@ fn shapes_cover_what_their_measures_say() {
     let diamond = shape(Shape::polygon(4, 20.0, INK));
     assert!(inked(&diamond, 17, 0) && !inked(&diamond, 12, 12));
     let round = shape(Shape::rect((40.0, 40.0), INK).with_corner(20.0));
+    let ring = Shape::ring(20.0, 4.0, INK);
+    assert_eq!(ring.with_corner(20.0), ring, "only rectangles have corners");
     assert!(!inked(&round, 17, 17) && inked(&round, 17, 0));
     let hand = shape(
         Shape::rect((4.0, 30.0), INK)
@@ -456,6 +458,49 @@ fn targets_are_upright_feed_each_other_and_never_themselves() {
 }
 
 #[test]
+fn targets_have_a_size_the_gpu_can_hold_and_end_when_told() {
+    let mut stage = stage();
+    let graphics = stage.graphics();
+    for (width, height) in [(0, 4), (4, 0), (1 << 20, 4), (4, 1 << 20)] {
+        let result = graphics.create_target(width, height, Filter::Nearest);
+        assert!(
+            matches!(result, Err(GraphicsError::Size { width: w, height: h, limit })
+                if (w, h) == (width, height) && limit >= 8192),
+            "{result:?}"
+        );
+    }
+    let mut target = graphics.create_target(4, 4, Filter::Nearest).unwrap();
+    let stale = target;
+    assert!(graphics.resize_target(&mut target, 0, 4).is_err());
+    graphics.resize_target(&mut target, 4, 4).unwrap();
+    assert_eq!(
+        target, stale,
+        "neither a bad size nor the same one changes it"
+    );
+    graphics.resize_target(&mut target, 2, 2).unwrap();
+    let area = Rect::new(0.0, 0.0, 4.0, 4.0);
+    let mut scene = Scene::new();
+    scene.panel(area, 0.0, RED);
+    // The old name neither frees nor paints its successor.
+    graphics.destroy_target(stale);
+    graphics
+        .target(stale, RED)
+        .draw(&scene, Camera::new(area, area));
+    let clean = graphics.capture(target).unwrap();
+    assert!(clean.pixels().iter().all(|&byte| byte == 0));
+    // Asking twice in a frame starts over.
+    graphics
+        .target(target, RED)
+        .draw(&scene, Camera::new(area, area));
+    graphics.target(target, GREEN);
+    let green = graphics.capture(target).unwrap();
+    assert_eq!(green, Image::filled(2, 2, GREEN).unwrap());
+    let mut gone = stale;
+    let resized = graphics.resize_target(&mut gone, 9, 9);
+    assert_eq!(resized, Err(GraphicsError::TargetGone));
+}
+
+#[test]
 fn half_transparent_targets_keep_their_colors() {
     let mut stage = stage();
     let mut target = stage
@@ -518,6 +563,106 @@ fn text_stands_on_its_baseline_and_is_as_wide_as_measured() {
     // An L has its foot at the bottom right.
     let foot = 10 + (font.measure("L", size).width * 0.6) as u32;
     assert!(inked(foot, 39) && !inked(foot, 25));
+}
+
+#[test]
+fn letters_that_come_later_join_the_ones_already_known() {
+    let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
+    let mut stage = stage();
+    let mut scene = Scene::new();
+    scene.text(&font, "a", (4.0, 30.0), 24.0, INK);
+    show(&mut stage, &scene);
+    scene.text(&font, " W", (20.0, 30.0), 24.0, INK);
+    let grown = show(&mut stage, &scene);
+    assert_eq!(grown, show(&mut self::stage(), &scene));
+    assert!((30..64).any(|x| at(&grown, x, 20) == INK));
+}
+
+#[test]
+fn huge_and_stretched_letters_keep_their_place() {
+    let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
+    let ink = |size: f32, world: Rect| {
+        let mut scene = Scene::new();
+        scene.text(&font, "I", (0.0, 0.0), size, INK);
+        let mut stage = stage();
+        stage.frame(0.0, &mut |frame| {
+            let camera = Camera::new(world, frame.screen.bounds());
+            frame.graphics.window(PAPER).draw(&scene, camera);
+            Flow::Wait
+        });
+        let image = stage.picture().unwrap();
+        let dark = |&(x, y): &(u32, u32)| at(&image, x, y).r < 128;
+        let dark: Vec<_> = (0..64 * 64)
+            .map(|i| (i % 64, i / 64))
+            .filter(dark)
+            .collect();
+        let columns = dark.iter().map(|&(x, _)| x);
+        let rows = dark.iter().map(|&(_, y)| y);
+        [
+            columns.clone().min().unwrap(),
+            columns.max().unwrap() + 1,
+            rows.clone().min().unwrap(),
+            rows.max().unwrap() + 1,
+        ]
+    };
+    // An I is a plain bar, so its edges show where it is.
+    let [left, right, top, bottom] = ink(64.0, Rect::new(0.0, -60.0, 64.0, 64.0));
+    assert_eq!(bottom, 60);
+    let wide = ink(64.0, Rect::new(0.0, -60.0, 32.0, 64.0));
+    let near = |a: u32, b: u32| a.abs_diff(b) <= 2;
+    assert!(
+        near(wide[0], left * 2) && near(wide[1], right * 2),
+        "{wide:?}"
+    );
+    assert!(near(wide[2], top) && near(wide[3], bottom), "{wide:?}");
+    // 4096 pixels tall, far above what is rasterized. The view shows its lower left corner.
+    let corner = [left as f32 * 64.0 - 32.0, -32.0];
+    let huge = ink(4096.0, Rect::new(corner[0], corner[1], 64.0, 64.0));
+    assert!(huge[1] == 64 && huge[2] == 0, "{huge:?}");
+    assert!(huge[0] < 64 && near(huge[3], 32), "{huge:?}");
+}
+
+#[test]
+fn nothing_is_drawn_where_nothing_can_be_seen() {
+    let mut stage = stage();
+    let art = load(&mut stage, Filter::Nearest, &[&quarters(8)])[0];
+    let mut scene = Scene::new();
+    assert!(scene.is_empty());
+    scene.sprite((8.0, 8.0), Sprite::new(art.cell(8, 8, 1)));
+    let corner = Corner {
+        at: Vec2::ZERO,
+        texel: Vec2::ZERO,
+        color: INK,
+    };
+    scene.quad(Some(art.part(9, 0, 1, 1)), [corner; 4]);
+    assert!(scene.is_empty(), "cells past the end of their sheet");
+    let aside = Group {
+        clip: Some(Rect::new(100.0, 0.0, 10.0, 10.0)),
+        ..Group::default()
+    };
+    scene.group(aside, |scene| {
+        scene.panel(Rect::new(0.0, 0.0, 200.0, 200.0), 0.0, INK)
+    });
+    assert_eq!(scene.len(), 1);
+    assert_eq!(
+        show(&mut stage, &scene),
+        Image::filled(64, 64, PAPER).unwrap()
+    );
+    let everywhere = Rect::new(0.0, 0.0, 64.0, 64.0);
+    scene.panel(everywhere, 0.0, INK);
+    for (world, viewport) in [
+        (everywhere, Rect::default()),
+        (everywhere, Rect::new(70.0, 0.0, 9.0, 9.0)),
+        (Rect::default(), everywhere),
+    ] {
+        stage.frame(0.0, &mut |frame| {
+            let camera = Camera::new(world, viewport);
+            frame.graphics.window(PAPER).draw(&scene, camera);
+            Flow::Wait
+        });
+        let blank = Image::filled(64, 64, PAPER).unwrap();
+        assert_eq!(stage.picture().unwrap(), blank, "{world:?} in {viewport:?}");
+    }
 }
 
 #[test]
@@ -585,6 +730,16 @@ vec4 effect(vec2 uv) {
 }
 
 #[test]
+fn an_effect_that_only_fails_as_a_whole_is_an_error_too() {
+    let source = "in vec3 ghost;\nvec4 effect(vec2 uv) { return vec4(ghost, 1.0); }\n";
+    let result = stage().graphics().load_effect("haunted", source);
+    assert!(
+        matches!(&result, Err(GraphicsError::Effect(error)) if error.contains("haunted")),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn a_broken_effect_names_its_line() {
     let mut stage = stage();
     let source = "// A comment.\nvec4 effect(vec2 uv) {\n    return picture(uv) * brightnes;\n}\n";
@@ -608,7 +763,18 @@ fn unloaded_pictures_vanish_and_never_become_others() {
     let mut scene = Scene::new();
     scene.sprite((8.0, 8.0), Sprite::new(old));
     scene.panel(Rect::new(20.0, 4.0, 8.0, 8.0), 0.0, INK);
-    assert_eq!(at(&show(&mut stage, &scene), 8, 8), RED);
+    // One draw call paints free quads with and without a picture.
+    let square = |x: f32| {
+        [(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)].map(|(right, down)| Corner {
+            at: vec2(x + right, 20.0 + down),
+            texel: vec2(right, down),
+            color: PAPER,
+        })
+    };
+    scene.quad(Some(old), square(4.0));
+    scene.stroke(&[vec2(20.0, 24.0), vec2(28.0, 24.0)], 8.0, INK);
+    let image = show(&mut stage, &scene);
+    assert_eq!([at(&image, 8, 8), at(&image, 8, 24)], [RED, RED]);
     stage.graphics().unload(loaded);
     let new = load(
         &mut stage,
@@ -617,10 +783,13 @@ fn unloaded_pictures_vanish_and_never_become_others() {
     )[0];
     let image = show(&mut stage, &scene);
     assert_eq!([at(&image, 8, 8), at(&image, 24, 8)], [PAPER, INK]);
+    assert_eq!([at(&image, 8, 24), at(&image, 24, 24)], [PAPER, INK]);
     // The same recording apart from the picture, which took over the old one's memory.
     scene.clear();
     scene.sprite((8.0, 8.0), Sprite::new(new));
     scene.panel(Rect::new(20.0, 4.0, 8.0, 8.0), 0.0, INK);
+    scene.quad(Some(new), square(4.0));
+    scene.stroke(&[vec2(20.0, 24.0), vec2(28.0, 24.0)], 8.0, INK);
     assert_eq!(at(&show(&mut stage, &scene), 8, 8), BLUE);
 }
 

@@ -160,8 +160,8 @@ impl Gl {
             let vertex = [PRELUDE, SHARED_SHADER, VERTEX_OUT];
             let fragment = [PRELUDE, SHARED_SHADER, FRAGMENT_IN, FRAGMENT].concat();
             let link = |main: &str| {
-                program(&gl, &(vertex.concat() + main), &fragment)
-                    .map_err(|log| BackendError(format!("built-in shader: {log}")))
+                let vertex = vertex.concat() + main;
+                program(&gl, "built into Oxirea", &vertex, &fragment)
             };
             let (instances, quads) = (link(INSTANCE_VERTEX)?, link(QUAD_VERTEX)?);
             let array = gl.create_vertex_array().map_err(BackendError)?;
@@ -352,24 +352,20 @@ impl Backend for Gl {
         unsafe {
             let gl = &self.gl;
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, stride as i32);
-            for layer in 0..desc.layers {
-                let page = pages.get(layer as usize).map_or(&[][..], Vec::as_slice);
-                let rows = (page.len() / row).min(desc.height as usize);
-                if rows > 0 {
-                    gl.tex_sub_image_3d(
-                        glow::TEXTURE_2D_ARRAY,
-                        0,
-                        0,
-                        0,
-                        layer as i32,
-                        desc.width as i32,
-                        rows as i32,
-                        1,
-                        glow::RGBA,
-                        glow::UNSIGNED_BYTE,
-                        glow::PixelUnpackData::Slice(Some(&page[..rows * row])),
-                    );
-                }
+            for (layer, page) in pages.iter().enumerate() {
+                gl.tex_sub_image_3d(
+                    glow::TEXTURE_2D_ARRAY,
+                    0,
+                    0,
+                    0,
+                    layer as i32,
+                    desc.width as i32,
+                    (page.len() / row) as i32,
+                    1,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(page)),
+                );
             }
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
         }
@@ -408,12 +404,11 @@ impl Backend for Gl {
     }
 
     fn destroy_texture(&mut self, slot: TextureSlot) {
-        if let Some(texture) = self.textures[slot as usize].take() {
-            unsafe {
-                self.gl.delete_texture(texture.id);
-                if let Some(framebuffer) = texture.framebuffer {
-                    self.gl.delete_framebuffer(framebuffer);
-                }
+        let texture = self.textures[slot as usize].take().expect("a live slot");
+        unsafe {
+            self.gl.delete_texture(texture.id);
+            if let Some(framebuffer) = texture.framebuffer {
+                self.gl.delete_framebuffer(framebuffer);
             }
         }
     }
@@ -425,8 +420,7 @@ impl Backend for Gl {
         );
         let vertex = [&define, SHARED_SHADER, VERTEX_OUT, INSTANCE_VERTEX].concat();
         let fragment = [&define, FRAGMENT_IN, EFFECT_BEFORE, source, EFFECT_AFTER].concat();
-        let program = unsafe { program(&self.gl, &vertex, &fragment) }
-            .map_err(|log| shader_error(name, &log))?;
+        let program = unsafe { program(&self.gl, name, &vertex, &fragment) }?;
         self.effects.push(program);
         Ok(())
     }
@@ -525,13 +519,12 @@ impl Backend for Gl {
     }
 
     fn read_target(&mut self, slot: TextureSlot) -> Result<Vec<u8>, BackendError> {
-        let texture = self.textures[slot as usize].as_ref();
-        let Some((desc, framebuffer)) = texture.map(|t| (t.desc, t.framebuffer)) else {
-            return Err(BackendError(String::from("no picture to read")));
-        };
+        let texture = self.textures[slot as usize].as_ref().expect("a live slot");
+        let desc = texture.desc;
         let mut pixels = vec![0; (desc.width * desc.height * 4) as usize];
         unsafe {
-            self.gl.bind_framebuffer(glow::FRAMEBUFFER, framebuffer);
+            self.gl
+                .bind_framebuffer(glow::FRAMEBUFFER, texture.framebuffer);
             self.gl.read_pixels(
                 0,
                 0,
@@ -562,19 +555,24 @@ unsafe fn set_sampling(gl: &glow::Context, kind: u32, filter: u32) {
     }
 }
 
-/// Links a program and points its samplers at their units. Fails with the compiler's log.
+/// Links a program and points its samplers at their units. `name` appears in errors.
 ///
 /// # Safety
 ///
 /// `gl` must be current.
-unsafe fn program(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<Program, String> {
+unsafe fn program(
+    gl: &glow::Context,
+    name: &str,
+    vertex: &str,
+    fragment: &str,
+) -> Result<Program, BackendError> {
     unsafe {
-        let id = gl.create_program()?;
+        let id = gl.create_program().map_err(BackendError)?;
         for (kind, source) in [
             (glow::VERTEX_SHADER, vertex),
             (glow::FRAGMENT_SHADER, fragment),
         ] {
-            let shader = gl.create_shader(kind)?;
+            let shader = gl.create_shader(kind).map_err(BackendError)?;
             gl.shader_source(shader, source);
             gl.compile_shader(shader);
             let compiled = gl.get_shader_compile_status(shader);
@@ -584,14 +582,14 @@ unsafe fn program(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<Pr
             gl.delete_shader(shader);
             if !compiled {
                 gl.delete_program(id);
-                return Err(log);
+                return Err(shader_error(name, &log));
             }
         }
         gl.link_program(id);
         if !gl.get_program_link_status(id) {
             let log = gl.get_program_info_log(id);
             gl.delete_program(id);
-            return Err(log);
+            return Err(shader_error(name, &log));
         }
         gl.use_program(Some(id));
         let sampler = |name, unit: u32| {

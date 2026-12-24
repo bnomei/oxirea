@@ -177,6 +177,12 @@ mod tests {
     }
 
     #[test]
+    fn translating_moves_without_resizing() {
+        let rect = Rect::new(10.0, 20.0, 6.0, 40.0).translated((-3.0, 0.5));
+        assert_eq!(rect, Rect::new(7.0, 20.5, 6.0, 40.0));
+    }
+
+    #[test]
     fn camera_round_trips_with_unequal_scales() {
         let camera = Camera::new(
             Rect::new(-10.0, 5.0, 20.0, 50.0),

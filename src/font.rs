@@ -236,7 +236,7 @@ struct Shelf {
 /// a full page and raises `generation`.
 pub(crate) struct Glyphs {
     strikes: Vec<Strike>,
-    found: Vec<Option<Glyph>>,
+    found: Vec<Glyph>,
     shelves: Vec<Shelf>,
     size: u32,
     pixels: Vec<u8>,
@@ -302,7 +302,7 @@ impl Glyphs {
         })
     }
 
-    /// Finds or rasterizes a glyph. `None` when it has no ink or no longer fits.
+    /// Finds or rasterizes a glyph that has ink. `None` when it no longer fits.
     #[inline]
     pub(crate) fn find(&mut self, strike: usize, font: &Font, glyph: u16) -> Option<&Glyph> {
         let known = self.strikes[strike].known.get(usize::from(glyph));
@@ -310,7 +310,7 @@ impl Glyphs {
             Some(&place) if place > 0 => place,
             _ => self.rasterize(strike, font, glyph)?,
         };
-        self.found[place as usize - 1].as_ref()
+        self.found.get(place as usize - 1)
     }
 
     /// Returns one more than the glyph's position in `found`, or `None` without room for it.
@@ -319,20 +319,16 @@ impl Glyphs {
         let raster = f32::from(self.strikes[strike].raster);
         let (metrics, coverage) = font.0.outlines.rasterize_indexed(glyph, raster);
         let (width, height) = (metrics.width as u32, metrics.height as u32);
-        let mut found = None;
-        if width > 0 && height > 0 {
-            let Some([x, y]) = self.place(width, height) else {
-                self.full = true;
-                return None;
-            };
-            self.write([x, y, width], &coverage);
-            found = Some(Glyph {
-                area: [x, y, width, height].map(|v| v as u16),
-                left: metrics.xmin as f32,
-                top: -(metrics.ymin as f32 + metrics.height as f32),
-            });
-        }
-        self.found.push(found);
+        let Some([x, y]) = self.place(width, height) else {
+            self.full = true;
+            return None;
+        };
+        self.write([x, y, width], &coverage);
+        self.found.push(Glyph {
+            area: [x, y, width, height].map(|v| v as u16),
+            left: metrics.xmin as f32,
+            top: -(metrics.ymin as f32 + metrics.height as f32),
+        });
         let known = &mut self.strikes[strike].known;
         if known.len() <= usize::from(glyph) {
             known.resize(usize::from(glyph) + 1, 0);

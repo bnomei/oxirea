@@ -108,6 +108,13 @@ mod tests {
     }
 
     #[test]
+    fn unit_channels_round_and_stay_in_range() {
+        let color = Color::from_unit(1.0, 0.5, -3.0, 9.0);
+        assert_eq!(color, Color::rgba(255, 128, 0, 255));
+        assert_eq!(Color::from_unit(0.001, 0.003, 0.997, 0.999).g, 1);
+    }
+
+    #[test]
     fn mix_reaches_both_ends() {
         let (from, to) = (Color::rgba(10, 200, 30, 40), Color::rgba(210, 0, 31, 240));
         assert_eq!(from.mix(to, 0.0), from);

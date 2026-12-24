@@ -264,8 +264,7 @@ impl Page {
             let y = self.skyline[start..]
                 .iter()
                 .take_while(|step| step[0] < x + width)
-                .map(|step| step[1])
-                .max()?;
+                .fold(0, |lowest, step| lowest.max(step[1]));
             if y + height <= limit && best.is_none_or(|(_, top)| y < top) {
                 best = Some((start, y));
             }
@@ -392,6 +391,19 @@ mod tests {
                 height: 1
             })
         );
+    }
+
+    #[test]
+    fn a_full_atlas_refuses_an_image_and_stays_usable() {
+        let mut atlas = AtlasBuilder::new(Filter::Nearest);
+        for _ in 0..256 {
+            // Taken without pixels, or this test would need four gigabytes.
+            let mut page = Page::new(PAGE);
+            page.place(PAGE, PAGE - 1, PAGE).unwrap();
+            atlas.pages.push(page);
+        }
+        assert_eq!(atlas.add(&solid(1, 2)), Err(AtlasError::Full));
+        assert_eq!(atlas.add(&solid(1, 1)).unwrap().area[1], PAGE as u16 - 1);
     }
 
     #[test]

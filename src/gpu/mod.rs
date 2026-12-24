@@ -7,8 +7,6 @@
 //! Attachments and textures both have their origin at the top left. Any flip an API needs stays
 //! inside its backend.
 
-use std::fmt;
-
 #[cfg(feature = "testkit")]
 pub(crate) mod blind;
 #[cfg(target_os = "linux")]
@@ -206,12 +204,6 @@ pub(crate) fn bytes_of<T: Plain>(items: &[T]) -> &[u8] {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BackendError(pub String);
 
-impl fmt::Display for BackendError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
 /// Coverage texels of every glyph, one byte each.
 pub(crate) struct GlyphPage<'a> {
     /// Edge of the square page.
@@ -277,4 +269,22 @@ pub(crate) fn shader_error(name: &str, log: &str) -> BackendError {
         None => log.trim_end_matches('\0').trim().to_owned(),
     };
     BackendError(format!("effect {name}: {detail}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shader_errors_keep_the_lines_that_matter_or_everything() {
+        let log = "0:2: warning: unused\n0:3: error: no `x`\nnote\n0:4: error: no `y`\n";
+        let short = shader_error("lamp", log);
+        assert_eq!(
+            short.0,
+            "effect lamp: 0:3: error: no `x`\n0:4: error: no `y`"
+        );
+        // Other drivers word it differently, and end the log with a zero.
+        let whole = shader_error("lamp", " Link failed: `ghost` has no source\n\0");
+        assert_eq!(whole.0, "effect lamp: Link failed: `ghost` has no source");
+    }
 }

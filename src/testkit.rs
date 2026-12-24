@@ -176,16 +176,17 @@ impl Stage {
     fn fit(&mut self) -> Result<(), GraphicsError> {
         let [width, height] = self.runner.screen.pixels();
         let graphics = &mut self.runner.graphics;
-        match &mut self.target {
+        let target = match &mut self.target {
             Some(target) if target.region().size().as_uvec2().to_array() == [width, height] => {
                 return Ok(());
             }
-            Some(target) => graphics.resize_target(target, width, height)?,
-            none => *none = Some(graphics.create_target(width, height, Filter::Nearest)?),
-        }
-        if let Some(target) = self.target {
-            graphics.paint_window_onto(target);
-        }
+            Some(target) => {
+                graphics.resize_target(target, width, height)?;
+                *target
+            }
+            none => *none.insert(graphics.create_target(width, height, Filter::Nearest)?),
+        };
+        graphics.paint_window_onto(target);
         Ok(())
     }
 }

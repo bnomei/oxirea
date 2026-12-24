@@ -311,10 +311,14 @@ mod tests {
             (0.0, 0.0),
         ]
         .map(Vec2::from);
-        let mut quads = Vec::new();
-        stroke(&square, 2.0, |quad| {
-            quads.push(quad.map(|[at, by]| at + by))
-        });
+        let quads = |points: &[Vec2]| {
+            let mut quads = Vec::new();
+            stroke(points, 2.0, |quad| quads.push(quad.map(|[at, by]| at + by)));
+            quads
+        };
+        assert!(quads(&square[..1]).is_empty());
+        assert!(quads(&[Vec2::ONE, Vec2::ONE]).is_empty());
+        let quads = quads(&square);
         assert_eq!(quads.len(), 4);
         for (i, quad) in quads.iter().enumerate() {
             let next = quads[(i + 1) % 4];
@@ -324,14 +328,6 @@ mod tests {
             quads[0][3].distance(Vec2::new(-1.0, -1.0)) < 1e-5,
             "a full outer corner"
         );
-        quads.clear();
-        stroke(&square[..1], 2.0, |quad| {
-            quads.push(quad.map(|[at, by]| at + by))
-        });
-        stroke(&[Vec2::ONE, Vec2::ONE], 2.0, |quad| {
-            quads.push(quad.map(|[at, by]| at + by))
-        });
-        assert!(quads.is_empty());
     }
 
     #[test]

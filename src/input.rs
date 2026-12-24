@@ -116,11 +116,8 @@ impl Modifiers {
     /// Whether the platform's shortcut modifier is held: Command on Apple platforms,
     /// Control elsewhere. Control with Alt does not count because some layouts type with it.
     pub fn shortcut(self) -> bool {
-        if cfg!(any(target_os = "macos", target_os = "ios")) {
-            self.logo
-        } else {
-            self.control && !self.alt
-        }
+        let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+        apple && self.logo || !apple && self.control && !self.alt
     }
 }
 
@@ -349,6 +346,56 @@ mod tests {
         input.advance(&mut vec![key(Key::Left, true, false)]);
         input.advance(&mut vec![key(Key::Left, true, true)]);
         assert!(input.held(Key::Left) && !input.pressed(Key::Left));
+        // A second keyboard holds the same key: neither its press nor its late release counts.
+        input.advance(&mut vec![key(Key::Left, true, false)]);
+        assert!(input.held(Key::Left) && !input.pressed(Key::Left));
+        input.advance(&mut vec![key(Key::Left, false, false)]);
+        input.advance(&mut vec![key(Key::Left, false, false)]);
+        assert!(!input.held(Key::Left) && !input.released(Key::Left));
+    }
+
+    #[test]
+    fn text_scrolling_and_pointers_add_up_within_a_frame_only() {
+        let scroll = |x, y| Event::Scroll {
+            position: Vec2::ZERO,
+            delta: Vec2::new(x, y),
+        };
+        let mut input = Input::default();
+        input.advance(&mut vec![
+            Event::Text("n".into()),
+            scroll(1.0, 20.0),
+            touch(1, PointerPhase::Down, 3.0),
+            Event::Text("ö".into()),
+            scroll(2.0, -5.0),
+            touch(1, PointerPhase::Up, 4.0),
+        ]);
+        assert_eq!(input.text(), "nö");
+        assert_eq!(input.scroll(), Vec2::new(3.0, 15.0));
+        let phases = input.pointers().map(|pointer| pointer.phase);
+        assert!(phases.eq([PointerPhase::Down, PointerPhase::Up]));
+        input.advance(&mut vec![]);
+        assert_eq!((input.text(), input.scroll()), ("", Vec2::ZERO));
+        assert_eq!(input.pointers().count(), 0);
+    }
+
+    #[test]
+    fn shortcuts_use_the_modifier_of_the_platform() {
+        let none = Modifiers::default();
+        let (control, logo) = (
+            Modifiers {
+                control: true,
+                ..none
+            },
+            Modifiers { logo: true, ..none },
+        );
+        let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+        assert_eq!((control.shortcut(), logo.shortcut()), (!apple, apple));
+        // Control and Alt together type letters on many layouts.
+        let typing = Modifiers {
+            alt: true,
+            ..control
+        };
+        assert!(!typing.shortcut() && !none.shortcut());
     }
 
     #[test]
@@ -403,11 +450,8 @@ mod tests {
             touch(1, PointerPhase::Up, 1.0),
             touch(2, PointerPhase::Move, 5.0),
         ]);
-        let [contact] = input.contacts() else {
-            panic!("one finger is left");
-        };
-        assert_eq!(contact.id, PointerId::Touch(2));
-        assert_eq!(contact.position.x, 5.0);
+        let left = input.contacts().iter().map(|c| (c.id, c.position.x));
+        assert!(left.eq([(PointerId::Touch(2), 5.0)]));
         assert_eq!(input.mouse(), None);
     }
 }

@@ -2,6 +2,7 @@
 
 use oxirea::prelude::*;
 use oxirea::testkit::Stage;
+use oxirea::{Modifiers, Pointer};
 use GestureKind::{Cancel, Drag, Drop, Hold, Press, Tap};
 use PointerPhase::{Cancel as Lost, Down, Hover, Leave, Move, Up};
 
@@ -222,6 +223,116 @@ fn zones_move_and_clip_with_their_group() {
         rig.frame();
         assert_eq!(rig.touch.hovered(), zone, "at {y}");
     }
+}
+
+#[test]
+fn zones_outside_their_camera_or_clip_cannot_be_touched() {
+    let mut rig = Rig::new();
+    let full = Rect::new(0.0, 0.0, 400.0, 300.0);
+    rig.scene.clear();
+    let nowhere = Group {
+        clip: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
+        ..Group::default()
+    };
+    rig.scene.group(nowhere, |scene| {
+        scene.zone(Zone::Other, Rect::new(20.0, 20.0, 50.0, 50.0));
+    });
+    // Recorded high to low, and low before high in the group.
+    rig.scene
+        .group(Group::ordered(2), |scene| scene.zone(Zone::Button, full));
+    rig.scene.group(Group::ordered(1), |scene| {
+        scene.group(Group::ordered(5), |scene| scene.zone(Zone::Other, full));
+        scene.zone(Zone::Strip, full);
+    });
+    let (touch, scene) = (&mut rig.touch, &rig.scene);
+    let mut hovered = |x: f32| {
+        rig.stage.mouse(Hover, (x, 30.0));
+        for _ in 0..2 {
+            rig.stage.frame(0.1, &mut |frame| {
+                touch.update(frame.input, frame.time);
+                let left = Camera::new(full, Rect::new(0.0, 0.0, 100.0, 300.0));
+                let off = Camera::new(Rect::new(500.0, 0.0, 9.0, 9.0), full);
+                let window = &mut frame.graphics.window(Color::BLACK);
+                touch.draw(window, scene, left);
+                touch.draw(window, scene, off);
+                Flow::Wait
+            });
+        }
+        touch.hovered()
+    };
+    assert_eq!(hovered(50.0), Some(Zone::Button));
+    assert_eq!(hovered(150.0), None);
+}
+
+#[test]
+fn only_the_primary_button_touches() {
+    let mut rig = Rig::new();
+    for button in [MouseButton::Right, MouseButton::Middle] {
+        for phase in [Down, Up] {
+            rig.stage.send(Event::Pointer(Pointer {
+                id: PointerId::Mouse(button),
+                phase,
+                position: vec2(150.0, 120.0),
+            }));
+        }
+    }
+    assert_eq!(rig.frame(), []);
+    rig.stage.mouse(Down, (150.0, 120.0));
+    rig.stage.mouse(Up, (150.0, 120.0));
+    assert_eq!(rig.frame(), [(Zone::Button, Press), (Zone::Button, Tap)]);
+}
+
+#[test]
+fn a_finger_that_comes_down_twice_gave_up_its_first_touch() {
+    let mut rig = Rig::new();
+    rig.finger(&[(Down, 150.0, 120.0), (Down, 340.0, 120.0)]);
+    let seen = [
+        (Zone::Button, Press),
+        (Zone::Button, Cancel),
+        (Zone::Other, Press),
+    ];
+    assert_eq!(rig.frame(), seen);
+}
+
+#[test]
+fn a_page_that_is_no_longer_drawn_cannot_be_tapped() {
+    let mut rig = Rig::new();
+    let touch = &mut rig.touch;
+    for _ in 0..2 {
+        rig.stage.tap((150.0, 120.0));
+        touch.consume();
+        rig.stage.frame(0.1, &mut |frame| {
+            touch.update(frame.input, frame.time);
+            Flow::Wait
+        });
+    }
+    assert_eq!(touch.gestures(), []);
+}
+
+#[test]
+fn a_key_press_waits_until_it_is_consumed() {
+    let mut rig = Rig::new();
+    for (pressed, repeat) in [(true, false), (true, true), (false, false)] {
+        rig.stage.send(Event::Key {
+            key: Key::Space,
+            pressed,
+            repeat,
+            modifiers: Modifiers::default(),
+        });
+    }
+    let touch = &mut rig.touch;
+    let mut frame = |touch: &mut Touch<Zone>| {
+        rig.stage.frame(0.1, &mut |frame| {
+            touch.update(frame.input, frame.time);
+            Flow::Wait
+        });
+    };
+    frame(touch);
+    frame(touch);
+    assert!(touch.pressed(Key::Space) && !touch.pressed(Key::Enter));
+    touch.consume();
+    frame(touch);
+    assert!(!touch.pressed(Key::Space));
 }
 
 #[test]

@@ -219,3 +219,13 @@ required-features = ["testkit"]
 name = "allocation"
 path = "tests/allocation.rs"
 required-features = ["testkit"]
+
+[[test]]
+name = "messages"
+path = "tests/messages.rs"
+required-features = ["testkit"]
+
+[[test]]
+name = "memory"
+path = "tests/memory.rs"
+required-features = ["testkit"]

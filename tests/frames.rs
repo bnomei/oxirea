@@ -2,6 +2,7 @@
 
 use oxirea::prelude::*;
 use oxirea::testkit::Stage;
+use oxirea::GraphicsError;
 use std::time::Duration;
 
 /// Shows one square through a cached target. `inner` colors the target, `outer` the window.
@@ -57,6 +58,7 @@ fn a_frame_that_looks_the_same_is_not_painted_again() {
     assert!(cached.frame(&mut stage, blue, Color::BLACK), "a target");
     assert_eq!(stage.picture().unwrap().pixel(4, 4), Some(blue));
     assert!(!cached.frame(&mut stage, blue, Color::BLACK));
+    stage.finish();
     stage.screen().size = vec2(20.0, 16.0);
     assert!(cached.frame(&mut stage, blue, Color::BLACK), "the size");
     assert_eq!(stage.picture().unwrap().width(), 20);
@@ -146,6 +148,45 @@ fn closing_ends_the_game_unless_it_refuses() {
 }
 
 #[test]
+fn focus_and_the_clipboard_reach_the_game() {
+    let mut stage = Stage::blind(4.0, 4.0);
+    assert_eq!(stage.copied(), None);
+    let mut focused = Vec::new();
+    for event in [Event::Focused(false), Event::Focused(true)] {
+        stage.send(event);
+        stage.frame(0.0, &mut |frame| {
+            focused.push(frame.screen.focused);
+            frame.host.copy("a seed");
+            frame.host.waker().wake();
+            assert!(frame.host.native_view().is_null());
+            Flow::Wait
+        });
+    }
+    assert_eq!(focused, [false, true]);
+    assert_eq!(stage.copied(), Some("a seed"));
+}
+
+#[test]
+fn a_blind_stage_accepts_everything_and_shows_nothing() {
+    let mut stage = Stage::blind(4.0, 4.0);
+    let graphics = stage.graphics();
+    let mut target = graphics.create_target(2, 2, Filter::Nearest).unwrap();
+    graphics.resize_target(&mut target, 3, 3).unwrap();
+    graphics.load_effect("none", "not even GLSL").unwrap();
+    stage.frame(0.0, &mut |frame| {
+        frame.graphics.window(Color::WHITE);
+        Flow::Wait
+    });
+    stage.finish();
+    assert!(stage.painted());
+    let none = Err(GraphicsError::Driver(
+        "a blind stage has no pictures".into(),
+    ));
+    assert_eq!(stage.graphics().capture(target), none);
+    assert_eq!(stage.picture(), none);
+}
+
+#[test]
 fn a_full_glyph_page_starts_over_with_the_next_frame() {
     let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
     let mut stage = Stage::new(64.0, 64.0).unwrap();
@@ -156,6 +197,8 @@ fn a_full_glyph_page_starts_over_with_the_next_frame() {
             let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@&%$";
             scene.text(&font, alphabet, (-9000.0, 0.0), size as f32, Color::BLACK);
         }
+        // Between two texts, so the last letter is a draw call of its own and leaves none.
+        scene.panel(Rect::new(0.0, 0.0, 1.0, 1.0), 0.0, Color::WHITE);
         scene.text(&font, "H", (10.0, 60.0), 64.0, Color::BLACK);
         let flow = stage.frame(0.0, &mut |frame| {
             let camera = frame.screen.camera();

@@ -111,10 +111,9 @@ impl Image {
         let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         decoder.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = decoder.read_info().map_err(png_error)?;
-        let size = reader.output_buffer_size().ok_or_else(|| ImageError::Png {
-            detail: String::from("image is too large"),
-        })?;
-        let mut data = vec![0; size];
+        let size = reader.output_buffer_size();
+        let size = size.ok_or(png::DecodingError::LimitsExceeded);
+        let mut data = vec![0; size.map_err(png_error)?];
         let info = reader.next_frame(&mut data).map_err(png_error)?;
         data.truncate(info.buffer_size());
         let pixels = match info.color_type {

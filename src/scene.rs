@@ -482,14 +482,12 @@ impl Tape {
     /// without a picture join any run, and a run adopts the first picture it meets.
     #[inline]
     fn count(&mut self, kind: RunKind, texture: Option<TextureId>, first: usize) {
-        if self.runs.len() > self.floor {
-            if let Some(run) = self.runs.last_mut() {
-                let fits = texture.is_none() || run.texture.is_none() || run.texture == texture;
-                if run.kind == kind && fits {
-                    run.texture = run.texture.or(texture);
-                    run.count += 1;
-                    return;
-                }
+        if let Some(run) = self.runs[self.floor..].last_mut() {
+            let fits = texture.is_none() || run.texture.is_none() || run.texture == texture;
+            if run.kind == kind && fits {
+                run.texture = run.texture.or(texture);
+                run.count += 1;
+                return;
             }
         }
         self.start(kind, texture, first);

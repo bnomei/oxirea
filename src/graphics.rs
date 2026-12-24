@@ -322,13 +322,11 @@ impl Graphics {
     pub fn target(&mut self, target: Target, clear: Color) -> Canvas<'_> {
         let slot = self.slot(target.id);
         if let Some(slot) = slot {
-            if let Some(surface) = &mut self.textures[slot as usize].surface {
-                surface
-                    .next
-                    .restart(target.size.map(u32::from), clear.premultiplied());
-                if !std::mem::replace(&mut surface.recorded, true) {
-                    self.queue.push(slot);
-                }
+            let surface = self.surface(Attachment::Texture(slot));
+            let size = target.size.map(u32::from);
+            surface.next.restart(size, clear.premultiplied());
+            if !std::mem::replace(&mut surface.recorded, true) {
+                self.queue.push(slot);
             }
         }
         Canvas {
@@ -411,9 +409,18 @@ impl Graphics {
     /// Sends the window's contents to an offscreen texture instead of a real window.
     #[cfg(feature = "testkit")]
     pub(crate) fn paint_window_onto(&mut self, target: Target) {
-        if let Some(slot) = self.slot(target.id) {
-            self.onto = Attachment::Texture(slot);
-            self.window.valid = false;
+        let slot = self.slot(target.id);
+        self.onto = slot.map_or(Attachment::Window, Attachment::Texture);
+        self.window.valid = false;
+    }
+
+    fn surface(&mut self, onto: Attachment) -> &mut Surface {
+        match onto {
+            Attachment::Window => &mut self.window,
+            Attachment::Texture(slot) => {
+                let surface = self.textures[slot as usize].surface.as_deref_mut();
+                surface.expect("only targets are drawn onto")
+            }
         }
     }
 
@@ -424,17 +431,15 @@ impl Graphics {
         let mut queue = std::mem::take(&mut self.queue);
         for slot in queue.drain(..) {
             let texture = &mut self.textures[slot as usize];
-            let Some(mut surface) = texture.surface.take() else {
-                continue;
-            };
+            let mut surface = texture.surface.take().expect("only targets are queued");
             surface.recorded = false;
             let painted = self.show(Attachment::Texture(slot), &mut surface, &mut begun);
             let texture = &mut self.textures[slot as usize];
             texture.surface = Some(surface);
-            match painted {
-                Ok(painted) => texture.version += u64::from(painted),
-                Err(error) => result = Err(error),
-            }
+            result = painted.and_then(|painted| {
+                texture.version += u64::from(painted);
+                result
+            });
         }
         self.queue = queue;
         if window && self.window.recorded {
@@ -464,13 +469,10 @@ impl Graphics {
             self.backend.begin();
         }
         surface.valid = false;
-        if !self.backend.paint(onto, &surface.next)? {
-            self.missed = true;
-            return Ok(false);
-        }
+        surface.valid = self.backend.paint(onto, &surface.next)?;
+        self.missed |= !surface.valid;
         std::mem::swap(&mut surface.next, &mut surface.shown);
-        surface.valid = true;
-        Ok(true)
+        Ok(surface.valid)
     }
 
     /// Notes which version of each picture a recording is about to show.
@@ -556,19 +558,12 @@ impl Canvas<'_> {
     }
 
     fn draw_tape(&mut self, tape: &Tape, camera: Camera) {
-        let graphics = &mut *self.graphics;
-        let surface = match self.onto {
-            Some(Attachment::Window) => Some(&mut graphics.window),
-            Some(Attachment::Texture(slot)) => {
-                graphics.textures[slot as usize].surface.as_deref_mut()
-            }
-            None => None,
-        };
-        let Some(surface) = surface else {
+        let Some(onto) = self.onto else {
             return;
         };
+        let graphics = &mut *self.graphics;
         // Taken out so the pictures it shows can be looked up meanwhile.
-        let mut recording = std::mem::take(&mut surface.next);
+        let mut recording = std::mem::take(&mut graphics.surface(onto).next);
         if let Some(lens) = Lens::new(camera, self.scale, recording.size) {
             let mut order = std::mem::take(&mut graphics.sorted);
             if tape.unsorted {
@@ -580,23 +575,16 @@ impl Canvas<'_> {
                 order.sort_unstable();
                 for &key in &order {
                     let run = &tape.runs[key as u32 as usize];
-                    graphics.copy(tape, run, &lens, self.onto, &mut recording);
+                    graphics.copy(tape, run, &lens, onto, &mut recording);
                 }
             } else {
                 for run in &tape.runs {
-                    graphics.copy(tape, run, &lens, self.onto, &mut recording);
+                    graphics.copy(tape, run, &lens, onto, &mut recording);
                 }
             }
             graphics.sorted = order;
         }
-        match self.onto {
-            Some(Attachment::Texture(slot)) => {
-                if let Some(surface) = &mut graphics.textures[slot as usize].surface {
-                    surface.next = recording;
-                }
-            }
-            _ => graphics.window.next = recording,
-        }
+        graphics.surface(onto).next = recording;
     }
 }
 
@@ -662,7 +650,7 @@ impl Graphics {
         tape: &Tape,
         run: &Run,
         lens: &Lens,
-        onto: Option<Attachment>,
+        onto: Attachment,
         recording: &mut Recording,
     ) {
         let Some(scissor) = lens.scissor(run.clip) else {
@@ -671,7 +659,7 @@ impl Graphics {
         let texture = match run.texture {
             None => None,
             Some(id) => match self.slot(id) {
-                Some(slot) if onto != Some(Attachment::Texture(slot)) => {
+                Some(slot) if onto != Attachment::Texture(slot) => {
                     Some(TextureUse { slot, version: 0 })
                 }
                 _ => return self.copy_without_pictures(tape, run, lens, onto, recording),
@@ -726,7 +714,7 @@ impl Graphics {
         tape: &Tape,
         run: &Run,
         lens: &Lens,
-        onto: Option<Attachment>,
+        onto: Attachment,
         recording: &mut Recording,
     ) {
         let visible = |paint: u32| paint & 15 != paint::PICTURE;
