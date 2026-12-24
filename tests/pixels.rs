@@ -368,6 +368,62 @@ fn groups_move_fade_clip_and_reorder() {
     assert_eq!([at(&ordered, 2, 2), at(&ordered, 12, 2)], [GREEN, INK]);
 }
 
+/// Neighbors that differ in the camera, the picture, the clip or the kind alone. A backend that
+/// forgets to send one of them paints the second like the first.
+#[test]
+fn draw_calls_that_differ_in_one_thing_stay_apart() {
+    let mut stage = stage();
+    let small = load(&mut stage, Filter::Nearest, &[&quarters(8)])[0];
+    let wide = Image::filled(32, 16, GREEN).unwrap();
+    let large = load(&mut stage, Filter::Linear, &[&wide, &quarters(8)])[1];
+    let effect = "vec4 effect(vec2 uv) { return vec4(params.x, 0.0, 0.0, 1.0) * picture(uv).a; }";
+    let effect = stage.graphics().load_effect("red", effect).unwrap();
+    let (mut one, mut many) = (Scene::new(), Scene::new());
+    one.sprite((8.0, 8.0), Sprite::new(small));
+    let sprite = |region| Sprite::new(region);
+    many.sprite((8.0, 40.0), sprite(small));
+    many.sprite((24.0, 40.0), sprite(large));
+    many.sprite((40.0, 40.0), sprite(small));
+    many.stroke(&[vec2(52.0, 40.0), vec2(60.0, 40.0)], 8.0, INK);
+    many.sprite((8.0, 56.0), sprite(small));
+    many.sprite((24.0, 56.0), sprite(large));
+    many.sprite((24.0, 56.0), sprite(large).with_effect(effect, [1.0; 4]));
+    for (x, width) in [(36.0, 4.0), (40.0, 2.0)] {
+        let clip = Group {
+            clip: Some(Rect::new(x, 52.0, width, 8.0)),
+            ..Group::default()
+        };
+        many.group(clip, |scene| scene.sprite((40.0, 56.0), sprite(small)));
+    }
+    stage.frame(0.0, &mut |frame| {
+        let camera = frame.screen.camera();
+        let mut window = frame.graphics.window(PAPER);
+        window.draw(&one, camera);
+        let moved = Rect::new(-16.0, 0.0, 64.0, 64.0);
+        window.draw(&one, Camera::new(moved, camera.viewport));
+        window.draw(&many, camera);
+        Flow::Wait
+    });
+    let image = stage.picture().unwrap();
+    let corners = |x: u32, y: u32| {
+        [(0, 0), (3, 0), (0, 3), (3, 3)]
+            .map(|(right, down)| at(&image, x - 2 + right, y - 2 + down))
+    };
+    let art = [RED, GREEN, BLUE, INK];
+    for (x, y) in [(8, 8), (24, 8), (8, 40), (24, 40), (40, 40), (8, 56)] {
+        assert_eq!(corners(x, y), art, "at {x}, {y}");
+    }
+    assert_eq!(corners(40, 8), [PAPER; 4]);
+    assert_eq!(corners(56, 40), [INK; 4], "the stroke");
+    assert_eq!(corners(24, 56), [RED; 4], "the effect");
+    let row: Vec<_> = (35..46).map(|x| at(&image, x, 54)).collect();
+    let mut clipped = vec![PAPER];
+    clipped.extend([RED; 4]);
+    clipped.extend([GREEN; 2]);
+    clipped.extend([PAPER; 4]);
+    assert_eq!(row, clipped, "two clips side by side");
+}
+
 /// Random items of every kind in one sorted scene look like a scene for each, drawn in order.
 #[test]
 fn a_sorted_scene_equals_its_items_drawn_one_by_one() {

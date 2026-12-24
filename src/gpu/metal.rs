@@ -332,6 +332,7 @@ impl Metal {
         &self,
         encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
         batch: &Batch,
+        last: Option<&Batch>,
         canvas: [f32; 4],
         [instances, params, vertices]: [usize; 3],
     ) {
@@ -364,27 +365,39 @@ impl Metal {
         let [x, y, width, height] = batch.scissor.map(|edge| edge as usize);
         let count = batch.count as usize;
         let buffer = self.streams[self.current].buffer.as_deref();
+        let same_texture = last.is_some_and(|last| last.texture == batch.texture);
         unsafe {
-            encoder.setScissorRect(MTLScissorRect {
-                x,
-                y,
-                width,
-                height,
-            });
-            encoder.setRenderPipelineState(pipeline);
-            encoder.setVertexBuffer_offset_atIndex(buffer, start, 0);
-            encoder.setVertexBytes_length_atIndex(
-                NonNull::from(&view).cast(),
-                size_of_val(&view),
-                1,
-            );
-            encoder.setFragmentTexture_atIndex(Some(page), 0);
-            encoder.setFragmentSamplerState_atIndex(Some(sampler), 0);
+            if last.is_none_or(|last| last.scissor != batch.scissor) {
+                encoder.setScissorRect(MTLScissorRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+            }
+            if last.is_none_or(|last| last.kind != batch.kind) {
+                encoder.setRenderPipelineState(pipeline);
+            }
+            if last.is_none() {
+                encoder.setVertexBuffer_offset_atIndex(buffer, start, 0);
+                encoder.setFragmentTexture_atIndex(Some(&self.glyphs), 1);
+            } else {
+                encoder.setVertexBufferOffset_atIndex(start, 0);
+            }
+            if !same_texture || last.is_some_and(|last| last.view != batch.view) {
+                encoder.setVertexBytes_length_atIndex(
+                    NonNull::from(&view).cast(),
+                    size_of_val(&view),
+                    1,
+                );
+            }
+            if !same_texture {
+                encoder.setFragmentTexture_atIndex(Some(page), 0);
+                encoder.setFragmentSamplerState_atIndex(Some(sampler), 0);
+            }
             if let Kind::Effect(_) = batch.kind {
                 let start = params + batch.params as usize * size_of::<[f32; 4]>();
                 encoder.setVertexBuffer_offset_atIndex(buffer, start, 2);
-            } else {
-                encoder.setFragmentTexture_atIndex(Some(&self.glyphs), 1);
             }
             match batch.kind {
                 Kind::Quads => encoder.drawPrimitives_vertexStart_vertexCount(
@@ -426,8 +439,19 @@ impl Metal {
             .renderCommandEncoderWithDescriptor(&pass)
             .ok_or_else(|| lacking("encoder"))?;
         let [width, height] = recording.size.map(|edge| 2.0 / edge as f32);
+        let mut last: Option<Batch> = None;
         for batch in &recording.batches {
-            self.draw(&encoder, batch, [width, -height, -1.0, 1.0], starts);
+            // One without a picture keeps the last one, which saves changing it twice.
+            let texture = batch.texture.or(last.and_then(|last| last.texture));
+            let batch = Batch { texture, ..*batch };
+            self.draw(
+                &encoder,
+                &batch,
+                last.as_ref(),
+                [width, -height, -1.0, 1.0],
+                starts,
+            );
+            last = Some(batch);
         }
         encoder.endEncoding();
         Ok(())
