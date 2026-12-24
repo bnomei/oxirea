@@ -18,16 +18,22 @@ use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIEvent, UIKeyModifierFlags, UIPasteboard, UIPress,
     UIPressesEvent, UIResponder, UIScene, UISceneConfiguration, UISceneConnectionOptions,
     UISceneDelegate, UISceneSession, UITouch, UITraitEnvironment, UIView, UIViewController,
-    UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UIWindow, UIWindowScene, UIWindowSceneDelegate, UIWindowSceneSessionRoleApplication,
 };
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 thread_local! {
-    /// Handed to the first scene, which the system creates.
+    /// Handed to the first application window.
     static START: Cell<Option<Box<Start>>> = const { Cell::new(None) };
     /// The game outlives its scene: the system may take a scene away in the background and
     /// connect a new one later.
     static GAME: OnceCell<Retained<GameView>> = const { OnceCell::new() };
+    static CONNECTION: RefCell<Option<Connection>> = const { RefCell::new(None) };
+}
+
+struct Connection {
+    delegate: Retained<SceneDelegate>,
+    window: Retained<UIWindow>,
 }
 
 pub(crate) fn run(_: Config, start: Box<Start>) -> Result<(), RunError> {
@@ -56,66 +62,93 @@ define_class!(
             _: &UISceneConnectionOptions,
         ) -> Retained<UISceneConfiguration> {
             let mtm = self.mtm();
+            let role = session.role();
             let configuration =
-                UISceneConfiguration::configurationWithName_sessionRole(None, &session.role(), mtm);
-            // SAFETY: The class is a scene delegate.
-            unsafe { configuration.setDelegateClass(Some(SceneDelegate::class())) };
+                UISceneConfiguration::configurationWithName_sessionRole(None, &role, mtm);
+            // Before iOS 27 UIKit also connects noninteractive displays automatically.
+            // Leave those without content so UIKit can mirror the application window.
+            if is_application(&role) {
+                // SAFETY: The class is a scene delegate.
+                unsafe { configuration.setDelegateClass(Some(SceneDelegate::class())) };
+            }
             configuration
         }
     }
 );
 
+fn is_application(role: &NSString) -> bool {
+    // SAFETY: UIKit exports this immutable constant on all supported iOS versions.
+    role == unsafe { UIWindowSceneSessionRoleApplication }
+}
+
 define_class!(
-    // SAFETY: `UIResponder` allows subclasses, and `SceneDelegate` does not implement `Drop`.
+    // SAFETY: `UIResponder` allows subclasses, and this one has no state.
     #[unsafe(super(UIResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "OxireaScene"]
-    #[ivars = OnceCell<Retained<UIWindow>>]
     struct SceneDelegate;
-
-    impl SceneDelegate {
-        #[unsafe(method_id(init))]
-        fn init(this: objc2::rc::Allocated<Self>) -> Retained<Self> {
-            let this = this.set_ivars(OnceCell::new());
-            // SAFETY: The signature is the one being overridden.
-            unsafe { msg_send![super(this), init] }
-        }
-    }
 
     // SAFETY: These protocols have no requirements beyond their signatures.
     unsafe impl NSObjectProtocol for SceneDelegate {}
 
     unsafe impl UISceneDelegate for SceneDelegate {
         #[unsafe(method(scene:willConnectToSession:options:))]
-        fn connected(&self, scene: &UIScene, _: &UISceneSession, _: &UISceneConnectionOptions) {
+        fn connected(
+            &self,
+            scene: &UIScene,
+            session: &UISceneSession,
+            _: &UISceneConnectionOptions,
+        ) {
+            // Restored sessions can reuse an earlier delegate configuration.
+            if !is_application(&session.role()) || CONNECTION.with_borrow(Option::is_some) {
+                return;
+            }
             let Some(scene) = scene.downcast_ref::<UIWindowScene>() else {
                 return;
             };
             let mtm = self.mtm();
-            let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), scene);
             let view = GAME.with(|game| game.get_or_init(|| GameView::new(mtm)).clone());
+            let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), scene);
+            CONNECTION.set(Some(Connection {
+                delegate: self.retain(),
+                window: window.clone(),
+            }));
             // SAFETY: `UIViewController` starts with `init`.
-            let controller: Retained<Controller> = unsafe { msg_send![Controller::alloc(mtm), init] };
+            let controller: Retained<Controller> =
+                unsafe { msg_send![Controller::alloc(mtm), init] };
             controller.setView(Some(&view));
             window.setRootViewController(Some(&controller));
             window.makeKeyAndVisible();
             view.becomeFirstResponder();
-            let _ = self.ivars().set(window);
+        }
+
+        #[unsafe(method(sceneDidDisconnect:))]
+        fn disconnected(&self, _: &UIScene) {
+            if self.owns_game() {
+                let window = CONNECTION.take().expect("the owner has a window").window;
+                // UIKit can keep the old controller alive through reconnection. A view
+                // cannot belong to two controllers, even when one window is offscreen.
+                let controller = window.rootViewController();
+                window.setRootViewController(None);
+                if let Some(controller) = controller {
+                    controller.setView(None);
+                }
+            }
         }
 
         #[unsafe(method(sceneDidBecomeActive:))]
         fn active(&self, _: &UIScene) {
-            with_engine(|engine| engine.push(Event::Focused(true)));
+            self.with_game(|game| game.engine().push(Event::Focused(true)));
         }
 
         #[unsafe(method(sceneWillResignActive:))]
         fn inactive(&self, _: &UIScene) {
-            with_engine(|engine| engine.push(Event::Focused(false)));
+            self.with_game(|game| game.engine().push(Event::Focused(false)));
         }
 
         #[unsafe(method(sceneWillEnterForeground:))]
         fn foreground(&self, _: &UIScene) {
-            with_game(|game| {
+            self.with_game(|game| {
                 if game.ivars().suspended.replace(false) {
                     game.engine().push(Event::Resumed);
                     game.engine().invalidate();
@@ -126,7 +159,7 @@ define_class!(
         /// The game saves now: the process may never run again.
         #[unsafe(method(sceneDidEnterBackground:))]
         fn background(&self, _: &UIScene) {
-            with_game(|game| {
+            self.with_game(|game| {
                 game.ivars().suspended.set(true);
                 game.engine().push(Event::Suspended);
                 frame_now(game);
@@ -137,14 +170,19 @@ define_class!(
     unsafe impl UIWindowSceneDelegate for SceneDelegate {}
 );
 
-fn with_game(act: impl FnOnce(&GameView)) {
-    if let Some(game) = GAME.with(|game| game.get().cloned()) {
-        act(&game);
+impl SceneDelegate {
+    fn owns_game(&self) -> bool {
+        CONNECTION.with_borrow(|slot| {
+            slot.as_ref()
+                .is_some_and(|connection| std::ptr::eq(&*connection.delegate, self))
+        })
     }
-}
 
-fn with_engine(act: impl FnOnce(&Engine)) {
-    with_game(|game| act(game.engine()));
+    fn with_game(&self, act: impl FnOnce(&GameView)) {
+        if self.owns_game() {
+            GAME.with(|game| act(game.get().expect("a game window has a view")));
+        }
+    }
 }
 
 define_class!(
