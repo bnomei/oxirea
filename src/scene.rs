@@ -431,23 +431,23 @@ impl Tape {
                 self.fonts.len() - 1
             }
         };
-        let mut pen = baseline;
+        // Placed once for the whole line instead of letter by letter.
+        let mut pen = self.place.point(baseline);
+        let size = size * self.place.scale;
+        let color = self.place.color(color.bytes());
         for glyph in font.glyphs(text) {
             let (advance, inked) = font.step(glyph);
             if inked {
+                self.count(RunKind::Text, None, self.instances.len());
                 // Until the scale is known: `half` holds the font size, `data` names the glyph.
-                self.push(
-                    RunKind::Text,
-                    None,
-                    Instance {
-                        center: pen.into(),
-                        half: [size, 0.0],
-                        data: [glyph, slot as u16, 0, 0],
-                        angle: 0.0,
-                        color: color.bytes(),
-                        paint: paint::GLYPH,
-                    },
-                );
+                self.instances.push(Instance {
+                    center: pen.into(),
+                    half: [size, 0.0],
+                    data: [glyph, slot as u16, 0, 0],
+                    angle: 0.0,
+                    color,
+                    paint: paint::GLYPH,
+                });
             }
             pen.x += advance * size;
         }
