@@ -139,13 +139,7 @@ impl<Z> Scene<Z> {
         let scale = self.tape.place.scale;
         stroke(points, width, |corners| {
             self.tape.quad(None, |i| {
-                let [at, texel] = corners[i];
-                // Which edge the corner lies on: right, middle or left.
-                let side = match i {
-                    _ if texel == Vec2::ZERO => 1,
-                    0 | 1 => 2,
-                    _ => 0,
-                };
+                let (at, texel, side) = corners[i];
                 Vertex {
                     at: (at + texel).into(),
                     texel: (texel * scale).into(),
@@ -475,14 +469,16 @@ impl Tape {
     fn quad(&mut self, texture: Option<TextureId>, corner: impl Fn(usize) -> Vertex) {
         self.count(RunKind::Quads, texture, self.vertices.len() / 4);
         let place = self.place;
-        self.vertices.extend((0..4).map(|i| {
+        let vertex = |i| {
             let corner = corner(i);
             Vertex {
                 at: place.point(corner.at.into()).into(),
                 color: place.color(corner.color),
                 ..corner
             }
-        }));
+        };
+        self.vertices
+            .extend_from_slice(&[vertex(0), vertex(1), vertex(2), vertex(3)]);
     }
 
     /// Adds one item to the last run, or starts a run when it needs different GPU state. Items

@@ -250,8 +250,9 @@ pub(crate) fn line(from: Vec2, to: Vec2, width: f32, color: Color) -> Instance {
 /// Longest corner of a stroke, as a multiple of its width. Sharper turns are cut off flat.
 const LONGEST_CORNER: f32 = 4.0;
 
-/// One corner of a stroke's quad: a point of the stroke, and the way from there to its edge.
-pub(crate) type Edge = [Vec2; 2];
+/// One corner of a stroke's quad: a point of the stroke, the way from there to its edge, and
+/// which edge that is: 0 on the right, 1 in the middle, 2 on the left.
+pub(crate) type Edge = (Vec2, Vec2, u32);
 
 /// Splits a stroke into quads of even width. Neighboring segments share their corners, so thick
 /// strokes have no notches. The stroke closes when the last point equals the first.
@@ -284,16 +285,21 @@ pub(crate) fn stroke(points: &[Vec2], width: f32, mut quad: impl FnMut([Edge; 4]
         let next = segments.peek().copied().or(closed.then_some(first));
         let shared = next.and_then(|next| corner(side, next.2));
         let end = shared.unwrap_or(side * half);
-        quad([[from, start], [to, end], [to, -end], [from, -start]]);
+        quad([
+            (from, start, 2),
+            (to, end, 2),
+            (to, -end, 0),
+            (from, -start, 0),
+        ]);
         start = end;
         if let (None, Some(next)) = (shared, next) {
             start = next.2 * half;
             let outside = -side.perp_dot(next.2).signum();
             quad([
-                [to, Vec2::ZERO],
-                [to, end * outside],
-                [to, start * outside],
-                [to, Vec2::ZERO],
+                (to, Vec2::ZERO, 1),
+                (to, end * outside, 2),
+                (to, start * outside, 0),
+                (to, Vec2::ZERO, 1),
             ]);
         }
     }
@@ -315,7 +321,9 @@ mod tests {
         .map(Vec2::from);
         let quads = |points: &[Vec2]| {
             let mut quads = Vec::new();
-            stroke(points, 2.0, |quad| quads.push(quad.map(|[at, by]| at + by)));
+            stroke(points, 2.0, |quad| {
+                quads.push(quad.map(|(at, by, _)| at + by))
+            });
             quads
         };
         assert!(quads(&square[..1]).is_empty());
@@ -337,7 +345,7 @@ mod tests {
         let covers = |points: &[Vec2], at: Vec2| {
             let mut hit = false;
             stroke(points, 8.0, |quad| {
-                let [a, b, c, d] = quad.map(|[at, by]| at + by);
+                let [a, b, c, d] = quad.map(|(at, by, _)| at + by);
                 for [p, q, r] in [[a, b, c], [a, c, d]] {
                     let sides = [(p, q), (q, r), (r, p)].map(|(s, e)| (e - s).perp_dot(at - s));
                     let area = (q - p).perp_dot(r - p);
