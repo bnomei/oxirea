@@ -16,6 +16,13 @@ use glam::Vec2;
 use std::fmt;
 
 /// Loads pictures and draws scenes.
+///
+/// A game receives it twice: once at the start, to load art, and in every
+/// [`Frame`](crate::Frame), to draw. Atlases, effects and targets are named by small copyable
+/// values that stay valid until they are freed. A name whose picture is gone draws nothing.
+///
+/// Drawing records. The GPU work happens after the frame, and only for the window and those
+/// targets whose recording differs from what they already show.
 pub struct Graphics {
     backend: Box<dyn Backend>,
     textures: Vec<Texture>,
@@ -81,6 +88,10 @@ struct Surface {
 }
 
 /// An offscreen picture that scenes can be drawn onto. A plain copyable value.
+///
+/// Use one to paint an expensive backdrop once, to draw a pixel art world at its own resolution,
+/// or to run an effect over a whole scene. It costs four bytes of memory per pixel until
+/// [`Graphics::destroy_target`].
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Target {
     id: TextureId,
@@ -526,6 +537,9 @@ impl Graphics {
 }
 
 /// Draws scenes onto the window or a target. Later scenes lie above earlier ones.
+///
+/// Comes from [`Graphics::window`] and [`Graphics::target`]. Drawing copies the scene, so it can
+/// be cleared right away.
 pub struct Canvas<'a> {
     graphics: &'a mut Graphics,
     /// `None` when the target is gone.

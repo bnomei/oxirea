@@ -15,7 +15,7 @@ public-API changes. CI runs the same pixel tests on Metal and OpenGL.
 
 ## A whole game loop
 
-```rust
+```rust,no_run
 use oxirea::prelude::*;
 
 fn main() -> Result<(), RunError> {
@@ -112,7 +112,13 @@ cargo run --release --example settings   # sliders, a switch and a button to hol
 scripts/run_ios_example.sh pond          # the same in a booted iOS simulator
 ```
 
-The [`examples` module](src/examples/mod.rs) holds twelve short lessons that run as doctests.
+The [`examples` module](src/examples/mod.rs) holds thirteen short lessons that run as doctests,
+from a first frame to a whole small game that a test plays.
+
+- [Vision and scope](docs/concepts/vision-and-scope.md): what belongs in Oxirea, what stays in the
+  game, and how an ECS or a signal graph connects.
+- [Performance model](docs/concepts/performance-model.md): what a frame costs, what splits a draw
+  call, and how to measure.
 
 ## Development
 

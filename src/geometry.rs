@@ -103,6 +103,20 @@ impl Rect {
 /// `viewport` uses the canvas's own units: points on the window, pixels on a
 /// [`Target`](crate::Target). The two rectangles may differ in aspect ratio,
 /// which stretches the world.
+///
+/// # Examples
+///
+/// ```
+/// use oxirea::prelude::*;
+///
+/// // A world of 320 by 180 in the middle of a taller screen.
+/// let screen = Rect::new(0.0, 0.0, 640.0, 480.0);
+/// let camera = Camera::fit(Rect::new(0.0, 0.0, 320.0, 180.0), screen);
+/// assert_eq!(camera.viewport, Rect::new(0.0, 60.0, 640.0, 360.0));
+///
+/// // Where in the world is the finger?
+/// assert_eq!(camera.to_world((320.0, 240.0)), vec2(160.0, 90.0));
+/// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Camera {
     /// World area to show.

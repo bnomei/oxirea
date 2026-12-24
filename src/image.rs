@@ -51,6 +51,22 @@ impl Image {
     /// # Errors
     ///
     /// Returns [`ImageError::Empty`] when either dimension is zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oxirea::prelude::*;
+    ///
+    /// // A ball lit from the upper left, with a soft rim.
+    /// let ball = Image::painted(32, 32, |at| {
+    ///     let from_middle = at - 16.0;
+    ///     let shade = 0.5 + from_middle.dot(vec2(0.02, 0.03));
+    ///     let color = Color::hex(0x9CC4FF).mix(Color::hex(0x1B3A7A), shade);
+    ///     color.faded(16.0 - from_middle.length())
+    /// })?;
+    /// assert_eq!(ball.pixel(0, 0).map(|corner| corner.a), Some(0));
+    /// # Ok::<(), oxirea::ImageError>(())
+    /// ```
     pub fn painted(
         width: u32,
         height: u32,

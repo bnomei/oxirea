@@ -9,6 +9,27 @@ use glam::Vec2;
 use std::{f32::consts::PI, ops::Range};
 
 /// How a shape looks. Plain data without a position, so it can sit on an entity.
+///
+/// Show it with [`Scene::shape`](crate::Scene::shape). Shapes measure in scene units, borders
+/// and corners included.
+///
+/// # Examples
+///
+/// ```
+/// use oxirea::prelude::*;
+///
+/// let gold = Color::hex(0xF2B84B);
+/// let coin = Shape::circle(10.0, gold).with_border(2.0, Color::WHITE);
+/// // A quarter of a dial, from twelve to three o'clock.
+/// let progress = Shape::arc(20.0, 4.0, 0.0..0.25, gold);
+/// // A clock hand that turns around its lower end.
+/// let hand = Shape::rect((2.0, 18.0), gold).with_anchor((0.5, 1.0)).with_angle(0.4);
+///
+/// let mut scene = Scene::new();
+/// for shape in [coin, progress, hand] {
+///     scene.shape((40.0, 40.0), shape);
+/// }
+/// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Shape {
     /// The outline.

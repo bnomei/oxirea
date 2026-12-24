@@ -1,4 +1,7 @@
 //! Follows fingers and the mouse from press to release over the zones a scene showed.
+//!
+//! A press belongs to the zone that was on screen when the finger came down, and stays with it
+//! until the finger lifts. The page may change in between without another zone stealing the tap.
 
 use crate::{
     Camera, Canvas, Event, Input, Key, MouseButton, PointerId, PointerPhase, Rect, Scene, Time,

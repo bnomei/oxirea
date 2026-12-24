@@ -32,7 +32,8 @@ impl TextureId {
 
 /// A rectangle of a loaded picture. A plain copyable value that can sit on an entity.
 ///
-/// Drawing a region after its atlas or target is gone draws nothing.
+/// Regions come from [`AtlasBuilder::add`] and [`Target::region`](crate::Target::region).
+/// Drawing one after its atlas or target is gone draws nothing.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Region {
     pub(crate) texture: TextureId,
@@ -88,11 +89,32 @@ impl Region {
     }
 }
 
-/// Names the pages of one [`AtlasBuilder`], to free them together.
+/// Names the loaded pages of one [`AtlasBuilder`], to free them together with
+/// [`Graphics::unload`](crate::Graphics::unload).
+///
+/// Dropping it frees nothing: a game that keeps its art for good can ignore it.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Atlas(pub(crate) TextureId);
 
 /// Collects images before they are loaded. Plain pixels, so a worker thread can fill it.
+///
+/// Images are packed onto pages of 2048 pixels, wider or taller ones onto larger pages. Pack
+/// what appears together into one atlas, because sprites from two atlases never share a draw
+/// call.
+///
+/// # Examples
+///
+/// ```
+/// use oxirea::prelude::*;
+///
+/// /// The part of a game's start that loads its art.
+/// fn load(graphics: &mut Graphics) -> Result<[Region; 4], StartError> {
+///     let mut atlas = AtlasBuilder::new(Filter::Nearest);
+///     let walk = atlas.add(&Image::filled(64, 16, Color::WHITE)?)?;
+///     graphics.load(atlas)?;
+///     Ok([0, 1, 2, 3].map(|frame| walk.cell(16, 16, frame)))
+/// }
+/// ```
 pub struct AtlasBuilder {
     pub(crate) id: TextureId,
     pub(crate) filter: Filter,

@@ -148,6 +148,9 @@ keys! {
 }
 
 /// This frame's events with the key and pointer state they lead to.
+///
+/// Everything here lasts for one frame. A game with a fixed step reads [`Touch`](crate::Touch)
+/// instead, which keeps taps and key presses until a step has seen them.
 #[derive(Debug, Default)]
 pub struct Input {
     events: Vec<Event>,

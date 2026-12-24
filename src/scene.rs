@@ -28,6 +28,27 @@ pub struct Corner {
 ///
 /// `Z` names the zones. A game usually has one enum for everything touchable; a scene without
 /// zones is a plain `Scene`.
+///
+/// Sprites, shapes and text that follow each other share a draw call as long as they use one
+/// atlas and one clip. A quad, triangle, stroke or effect in between starts another.
+///
+/// # Examples
+///
+/// Recording needs neither a window nor a GPU, so rules and tests can look at a scene:
+///
+/// ```
+/// use oxirea::prelude::*;
+///
+/// let mut scene = Scene::default();
+/// let button = Rect::new(20.0, 20.0, 120.0, 44.0);
+/// scene.panel(button, 8.0, Color::hex(0x33415C));
+/// scene.shape(button.center(), Shape::ring(12.0, 3.0, Color::WHITE));
+/// scene.zone("play", button);
+/// assert_eq!(scene.len(), 2); // Zones are not visible.
+///
+/// scene.clear();
+/// assert!(scene.is_empty());
+/// ```
 #[derive(Clone, Debug)]
 pub struct Scene<Z = ()> {
     pub(crate) tape: Tape,
@@ -217,6 +238,8 @@ impl<Z> Scene<Z> {
 
     /// Records inside a [`Group`], which moves, scales, fades, clips or reorders it as a whole.
     /// Pictures and zones change together. Returns what `record` returns.
+    ///
+    /// Groups nest: an inner group is placed, faded and clipped by the outer one as well.
     pub fn group<R>(&mut self, group: Group, record: impl FnOnce(&mut Self) -> R) -> R {
         let outer = self.tape.enter(&group);
         let first = self.zones.len();

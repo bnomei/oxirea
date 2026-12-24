@@ -39,3 +39,5 @@
 //!
 //! The same source runs with Metal and OpenGL.
 //! [`Graphics::load_effect`](crate::Graphics::load_effect) lists what it may use.
+//!
+//! **Next:** [`d01_whole_game`](crate::examples::tier_d::d01_whole_game).

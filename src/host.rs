@@ -1,4 +1,8 @@
 //! The frame a game sees, and the loop every platform drives it with.
+//!
+//! A platform owns the event loop. It queues events in a [`Runner`], asks it for a frame when the
+//! display is ready, and does what the returned [`Next`] says. Everything that must not differ
+//! between systems lives here: the clock, suspension, close requests and resting.
 
 use crate::{Camera, Event, Graphics, GraphicsError, Image, Input, Rect};
 use glam::Vec2;
@@ -44,6 +48,9 @@ impl Config {
 }
 
 /// What the host does after a frame.
+///
+/// Whatever a game answers, a frame that looks like the one before is not painted again. Resting
+/// also saves the game's own work.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Flow {
     /// Draw again at the next display refresh.
@@ -57,6 +64,36 @@ pub enum Flow {
 }
 
 /// Ends a wait from any thread, such as a network worker with news.
+///
+/// Get it from [`Host::waker`] and clone it freely. It only asks for a frame; hand the news
+/// over through a channel of your own.
+///
+/// # Examples
+///
+/// ```no_run
+/// use oxirea::prelude::*;
+/// use std::sync::mpsc;
+///
+/// fn main() -> Result<(), RunError> {
+///     oxirea::run(Config::new("News", 320, 200), |_graphics| {
+///         let mut news = None;
+///         Ok(move |frame: &mut Frame<'_>| {
+///             let news = news.get_or_insert_with(|| {
+///                 let ((send, receive), waker) = (mpsc::channel(), frame.host.waker());
+///                 std::thread::spawn(move || {
+///                     let _ = send.send("The well is full again.");
+///                     waker.wake();
+///                 });
+///                 receive
+///             });
+///             for text in news.try_iter() {
+///                 println!("{text}");
+///             }
+///             Flow::Wait
+///         })
+///     })
+/// }
+/// ```
 #[derive(Clone)]
 pub struct Waker(Arc<dyn Fn() + Send + Sync>);
 

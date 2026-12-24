@@ -1,4 +1,7 @@
 //! Pictures and groups as plain values.
+//!
+//! Neither type borrows anything, so an ECS can keep them as components and a system can record
+//! them without knowing about the window.
 
 use crate::{Color, Rect, Region};
 use glam::Vec2;
@@ -90,6 +93,29 @@ impl Sprite {
 /// Changes everything recorded inside [`Scene::group`](crate::Scene::group).
 ///
 /// Colors fade one by one, so parts that overlap show through each other at half opacity.
+///
+/// # Examples
+///
+/// A list that scrolls behind its frame:
+///
+/// ```
+/// use oxirea::prelude::*;
+///
+/// let (view, scrolled) = (Rect::new(0.0, 0.0, 200.0, 100.0), 30.0);
+/// let list = Group {
+///     offset: vec2(0.0, -scrolled),
+///     clip: Some(view),
+///     ..Group::default()
+/// };
+/// let mut scene = Scene::default();
+/// scene.group(list, |scene| {
+///     for row in 0..20u8 {
+///         let area = Rect::new(0.0, 24.0 * f32::from(row), 200.0, 22.0);
+///         scene.panel(area, 4.0, Color::hex(0x33415C));
+///         scene.zone(row, area); // Touchable only where it shows.
+///     }
+/// });
+/// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Group {
     /// Distance everything moves, after scaling.
