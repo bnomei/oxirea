@@ -170,6 +170,9 @@ x11-dl = "2.21"
 [dev-dependencies]
 divan = "0.1.21"
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11-dl = "2.21"
+
 [[bench]]
 name = "scene"
 path = "benches/scene.rs"
@@ -223,6 +226,14 @@ required-features = ["testkit"]
 [[test]]
 name = "messages"
 path = "tests/messages.rs"
+required-features = ["testkit"]
+
+# Opens windows, so it runs only when asked for: `cargo test --all-features --test host`.
+[[test]]
+name = "host"
+path = "tests/host/main.rs"
+harness = false
+test = false
 required-features = ["testkit"]
 
 [[test]]

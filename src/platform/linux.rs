@@ -12,7 +12,8 @@ use crate::{
     PointerPhase, Rect, RunError, Screen, Waker,
 };
 use glam::Vec2;
-use std::ffi::{c_char, c_int, c_long, c_uchar, c_ulong, c_void, CStr, CString};
+use std::collections::HashMap;
+use std::ffi::{c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void, CStr, CString};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -110,19 +111,22 @@ struct Atoms {
 
 struct Window {
     x: xlib::Xlib,
-    touch: Option<Touchscreen>,
+    touchscreen: Option<Touchscreen>,
     display: *mut xlib::Display,
     id: c_ulong,
     visual: c_ulong,
     atoms: Atoms,
     /// Turns keys into text, with dead keys and input methods where the system has them.
     typing: Option<xlib::XIC>,
+    /// When the input method took each key code going down or up. It may hand the key back.
+    taken: HashMap<(c_uint, bool), xlib::Time>,
     /// Pixels.
     size: [u32; 2],
     scale: f32,
     refresh: Duration,
     mouse: Mouse,
     held: Vec<Key>,
+    /// What the game copied last, even when another program owns the clipboard by now.
     copied: Option<String>,
     visible: bool,
     /// The system lost part of the picture.
@@ -132,6 +136,7 @@ struct Window {
 struct Touchscreen {
     /// Stays loaded because Xlib calls back into it to decode touches.
     _library: xinput2::XInput2,
+    /// Marks the extension's events.
     opcode: c_int,
 }
 
@@ -249,17 +254,18 @@ impl Window {
             // Repeats then come without a release in between.
             (x.XkbSetDetectableAutoRepeat)(display, xlib::True, ptr::null_mut());
             let typing = typing(&x, display, id);
-            let touch = Touchscreen::open(&x, display, id);
+            let touchscreen = touchscreen(&x, display, id);
             let refresh = refresh(display, root);
             (x.XMapWindow)(display, id);
             (x.XFlush)(display);
             Ok(Self {
-                touch,
+                touchscreen,
                 display,
                 id,
                 visual: (x.XVisualIDFromVisual)(visual),
                 atoms,
                 typing,
+                taken: HashMap::new(),
                 size,
                 scale,
                 refresh,
@@ -283,13 +289,10 @@ impl Window {
         }
     }
 
-    /// Blocks until an event, a wake-up or `deadline`.
+    /// Blocks until an event, a wake-up or `deadline`. Events already read must be handled.
     fn wait(&self, deadline: Option<Instant>, woken: &UnixStream) {
         // SAFETY: The display is open, and both descriptors outlive the call.
         unsafe {
-            if (self.x.XPending)(self.display) > 0 {
-                return;
-            }
             let poll = |fd| libc::pollfd {
                 fd,
                 events: libc::POLLIN,
@@ -347,8 +350,15 @@ impl Window {
             while (self.x.XPending)(self.display) > 0 {
                 let mut event: xlib::XEvent = std::mem::zeroed();
                 (self.x.XNextEvent)(self.display, &mut event);
+                // The input method erases the key code of what it takes.
+                let key = event.key;
                 if (self.x.XFilterEvent)(&mut event, 0) == xlib::False {
                     self.read_event(&mut event, events);
+                } else if let kind @ (xlib::KeyPress | xlib::KeyRelease) = key.type_ {
+                    // Part of a letter, but still a key.
+                    let down = kind == xlib::KeyPress;
+                    self.taken.insert((key.keycode, down), key.time);
+                    self.key(&key, down, events);
                 }
             }
         }
@@ -361,8 +371,16 @@ impl Window {
         let point = |x: c_int, y: c_int| Vec2::new(x as f32, y as f32) / self.scale;
         unsafe {
             match event.get_type() {
-                xlib::KeyPress => self.key(&mut event.key, true, events),
-                xlib::KeyRelease => self.key(&mut event.key, false, events),
+                kind @ (xlib::KeyPress | xlib::KeyRelease) => {
+                    let (key, down) = (&mut event.key, kind == xlib::KeyPress);
+                    let taken = self.taken.remove(&(key.keycode, down));
+                    if taken != Some(key.time) {
+                        self.key(key, down, events);
+                    }
+                    if down {
+                        self.text(key, events);
+                    }
+                }
                 kind @ (xlib::ButtonPress | xlib::ButtonRelease) => {
                     let button = event.button;
                     let at = point(button.x, button.y);
@@ -388,7 +406,8 @@ impl Window {
                     let at = point(event.motion.x, event.motion.y);
                     self.mouse.moved(at, events);
                 }
-                xlib::LeaveNotify if event.crossing.mode == xlib::NotifyNormal => {
+                // Letting go of a button outside the window ends a grab, and the mouse is gone.
+                xlib::LeaveNotify if event.crossing.mode != xlib::NotifyGrab => {
                     self.mouse.left(events);
                 }
                 kind @ (xlib::FocusIn | xlib::FocusOut) => {
@@ -399,14 +418,13 @@ impl Window {
                             self.held.clear();
                             self.mouse.release();
                         }
-                        if let Some(typing) = self.typing {
-                            if focused {
-                                (self.x.XSetICFocus)(typing);
-                            } else {
-                                (self.x.XUnsetICFocus)(typing);
-                            }
-                        }
                         events.push(Event::Focused(focused));
+                        let Some(typing) = self.typing else { return };
+                        if focused {
+                            (self.x.XSetICFocus)(typing);
+                        } else {
+                            (self.x.XUnsetICFocus)(typing);
+                        }
                     }
                 }
                 xlib::ConfigureNotify => {
@@ -430,20 +448,48 @@ impl Window {
                         events.push(Event::CloseRequested);
                     }
                 }
-                xlib::SelectionClear => self.copied = None,
                 xlib::SelectionRequest => self.offer(&event.selection_request),
                 xlib::SelectionNotify => {
                     let text = (event.selection.property != 0).then(|| self.pasted());
                     events.push(Event::Pasted(text.flatten()));
                 }
-                xlib::GenericEvent => {
-                    if let Some(touch) = &self.touch {
-                        touch.read(&self.x, self.display, self.scale, event, events);
-                    }
+                xlib::GenericEvent if self.fetch(&mut event.generic_event_cookie) => {
+                    let cookie = &mut event.generic_event_cookie;
+                    self.touch(cookie.evtype, &*cookie.data.cast(), events);
+                    (self.x.XFreeEventData)(self.display, cookie);
                 }
                 _ => {}
             }
         }
+    }
+
+    /// Loads what the touchscreen says. Returns whether there is such data, which must be freed.
+    ///
+    /// # Safety
+    ///
+    /// `cookie` must be the generic event read last.
+    unsafe fn fetch(&self, cookie: &mut xlib::XGenericEventCookie) -> bool {
+        let touchscreen = self.touchscreen.as_ref();
+        let ours = touchscreen.is_some_and(|touch| touch.opcode == cookie.extension);
+        // SAFETY: The caller vouches for the event, and the display is open.
+        ours && unsafe { (self.x.XGetEventData)(self.display, cookie) } != 0
+    }
+
+    fn touch(&mut self, kind: c_int, input: &xinput2::XIDeviceEvent, events: &mut Vec<Event>) {
+        let position = Vec2::new(input.event_x as f32, input.event_y as f32) / self.scale;
+        let phase = match kind {
+            xinput2::XI_TouchBegin => PointerPhase::Down,
+            xinput2::XI_TouchUpdate => PointerPhase::Move,
+            xinput2::XI_TouchEnd => PointerPhase::Up,
+            // The mouse cursor follows the first finger. That is no mouse.
+            _ if input.flags & xinput2::XIPointerEmulated != 0 => return,
+            _ => return self.mouse.moved(position, events),
+        };
+        events.push(Event::Pointer(Pointer {
+            id: PointerId::Touch(input.detail as u64),
+            phase,
+            position,
+        }));
     }
 
     fn show(&mut self, visible: bool, events: &mut Vec<Event>) {
@@ -460,17 +506,7 @@ impl Window {
         }
     }
 
-    /// # Safety
-    ///
-    /// `event` must be a key event of this window.
-    unsafe fn key(&mut self, event: &mut xlib::XKeyEvent, down: bool, events: &mut Vec<Event>) {
-        let mask = |bit| event.state & bit != 0;
-        let modifiers = Modifiers {
-            shift: mask(xlib::ShiftMask),
-            control: mask(xlib::ControlMask),
-            alt: mask(xlib::Mod1Mask),
-            logo: mask(xlib::Mod4Mask),
-        };
+    fn key(&mut self, event: &xlib::XKeyEvent, down: bool, events: &mut Vec<Event>) {
         // X servers add eight to the kernel's codes, which name positions, not letters.
         if let Some(key) = event.keycode.checked_sub(8).and_then(key) {
             let known = self.held.iter().position(|&held| held == key);
@@ -483,33 +519,32 @@ impl Window {
                 key,
                 pressed: down,
                 repeat: down && known.is_some(),
-                modifiers,
+                modifiers: modifiers(event),
             });
         }
+    }
+
+    /// Looks up what a pressed key types.
+    ///
+    /// # Safety
+    ///
+    /// `event` must be a key event of this window.
+    unsafe fn text(&self, event: &mut xlib::XKeyEvent, events: &mut Vec<Event>) {
+        let Some(typing) = self.typing else { return };
         // Control with Alt is how some layouts type, so only the plain shortcut is no text.
-        if !down || modifiers.logo || modifiers.control && !modifiers.alt {
+        let modifiers = modifiers(event);
+        if modifiers.logo || modifiers.control && !modifiers.alt {
             return;
         }
         let mut bytes = [0u8; 128];
         let (buffer, room) = (bytes.as_mut_ptr().cast::<c_char>(), bytes.len() as c_int);
-        let mut symbol = 0;
+        let (mut symbol, mut status) = (0, 0);
+        let look_up = self.x.Xutf8LookupString;
         // SAFETY: The buffer is as large as stated, and the input context is alive.
-        let written = unsafe {
-            match self.typing {
-                Some(typing) => {
-                    let mut status = 0;
-                    let look_up = self.x.Xutf8LookupString;
-                    look_up(typing, event, buffer, room, &mut symbol, &mut status)
-                }
-                None => (self.x.XLookupString)(event, buffer, room, &mut symbol, ptr::null_mut()),
-            }
-        };
-        let bytes = bytes.get(..written.max(0) as usize).unwrap_or(&[]);
-        let text: String = match self.typing {
-            Some(_) => String::from_utf8_lossy(bytes).into_owned(),
-            // Without an input method Xlib answers in Latin-1.
-            None => bytes.iter().map(|&byte| char::from(byte)).collect(),
-        };
+        let written = unsafe { look_up(typing, event, buffer, room, &mut symbol, &mut status) };
+        // Longer texts do not fit, and then `written` is the room they need.
+        let bytes = bytes.get(..written as usize).unwrap_or(&[]);
+        let text = String::from_utf8_lossy(bytes);
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if !text.is_empty() {
             events.push(Event::Text(text));
@@ -632,81 +667,50 @@ impl Window {
     }
 }
 
-impl Touchscreen {
-    /// Asks for touches when the server knows them.
-    ///
-    /// # Safety
-    ///
-    /// The display and window must be alive.
-    unsafe fn open(x: &xlib::Xlib, display: *mut xlib::Display, window: c_ulong) -> Option<Self> {
-        let input = xinput2::XInput2::open().ok()?;
-        let (mut opcode, mut event, mut error) = (0, 0, 0);
-        let (mut major, mut minor) = (2, 2);
-        let mut bits = [0u8; 4];
-        for touch in [
-            xinput2::XI_TouchBegin,
-            xinput2::XI_TouchUpdate,
-            xinput2::XI_TouchEnd,
-        ] {
-            bits[touch as usize / 8] |= 1 << (touch % 8);
-        }
-        let mut mask = xinput2::XIEventMask {
-            deviceid: xinput2::XIAllMasterDevices,
-            mask_len: bits.len() as c_int,
-            mask: bits.as_mut_ptr(),
-        };
-        // SAFETY: All pointers refer to live locals.
-        unsafe {
-            let name = c"XInputExtension".as_ptr();
-            let known = (x.XQueryExtension)(display, name, &mut opcode, &mut event, &mut error);
-            if known == xlib::False
-                || (input.XIQueryVersion)(display, &mut major, &mut minor) != 0
-                || (major, minor) < (2, 2)
-            {
-                return None;
-            }
-            (input.XISelectEvents)(display, window, &mut mask, 1);
-        }
-        Some(Self {
-            _library: input,
-            opcode,
-        })
+/// Asks for touches when the server knows them.
+///
+/// # Safety
+///
+/// The display and window must be alive.
+unsafe fn touchscreen(
+    x: &xlib::Xlib,
+    display: *mut xlib::Display,
+    window: c_ulong,
+) -> Option<Touchscreen> {
+    let input = xinput2::XInput2::open().ok()?;
+    let (mut opcode, mut event, mut error) = (0, 0, 0);
+    let (mut major, mut minor) = (2, 2);
+    let mut bits = [0u8; 4];
+    for kind in [
+        xinput2::XI_TouchBegin,
+        xinput2::XI_TouchUpdate,
+        xinput2::XI_TouchEnd,
+        // Tells apart whether the mouse or a finger moved the cursor.
+        xinput2::XI_Motion,
+    ] {
+        bits[kind as usize / 8] |= 1 << (kind % 8);
     }
-
-    /// # Safety
-    ///
-    /// `event` must be a generic event of `display`.
-    unsafe fn read(
-        &self,
-        x: &xlib::Xlib,
-        display: *mut xlib::Display,
-        scale: f32,
-        event: &mut xlib::XEvent,
-        events: &mut Vec<Event>,
-    ) {
-        // SAFETY: The data is read only for this extension's touch events and freed afterwards.
-        unsafe {
-            let cookie = &mut event.generic_event_cookie;
-            if cookie.extension != self.opcode || (x.XGetEventData)(display, cookie) == 0 {
-                return;
-            }
-            let phase = match cookie.evtype {
-                xinput2::XI_TouchBegin => Some(PointerPhase::Down),
-                xinput2::XI_TouchUpdate => Some(PointerPhase::Move),
-                xinput2::XI_TouchEnd => Some(PointerPhase::Up),
-                _ => None,
-            };
-            if let Some(phase) = phase {
-                let touch = &*cookie.data.cast::<xinput2::XIDeviceEvent>();
-                events.push(Event::Pointer(Pointer {
-                    id: PointerId::Touch(touch.detail as u64),
-                    phase,
-                    position: Vec2::new(touch.event_x as f32, touch.event_y as f32) / scale,
-                }));
-            }
-            (x.XFreeEventData)(display, cookie);
+    let mut mask = xinput2::XIEventMask {
+        deviceid: xinput2::XIAllMasterDevices,
+        mask_len: bits.len() as c_int,
+        mask: bits.as_mut_ptr(),
+    };
+    // SAFETY: All pointers refer to live locals.
+    unsafe {
+        let name = c"XInputExtension".as_ptr();
+        let known = (x.XQueryExtension)(display, name, &mut opcode, &mut event, &mut error);
+        if known == xlib::False
+            || (input.XIQueryVersion)(display, &mut major, &mut minor) != 0
+            || (major, minor) < (2, 2)
+        {
+            return None;
         }
+        (input.XISelectEvents)(display, window, &mut mask, 1);
     }
+    Some(Touchscreen {
+        _library: input,
+        opcode,
+    })
 }
 
 /// Pixels per point from the desktop's font resolution, the setting every toolkit follows.
@@ -738,7 +742,11 @@ unsafe fn refresh(display: *mut xlib::Display, root: c_ulong) -> Duration {
     let rate = xrandr::Xrandr::open().ok().map_or(0, |x| {
         // SAFETY: The configuration is checked and freed.
         unsafe {
-            let config = (x.XRRGetScreenInfo)(display.cast(), root);
+            let (mut event, mut error, mut config) = (0, 0, ptr::null_mut());
+            // The library crashes when it asks a server that does not know the extension.
+            if (x.XRRQueryExtension)(display.cast(), &mut event, &mut error) != xlib::False {
+                config = (x.XRRGetScreenInfo)(display.cast(), root);
+            }
             if config.is_null() {
                 return 0;
             }
@@ -755,7 +763,7 @@ unsafe fn refresh(display: *mut xlib::Display, root: c_ulong) -> Duration {
     Duration::from_secs(1) / rate as u32
 }
 
-/// An input context for typing, or `None` when the system has no input method.
+/// An input context for typing, from the input method the user chose or else the one in Xlib.
 ///
 /// # Safety
 ///
@@ -768,11 +776,12 @@ unsafe fn typing(
     // SAFETY: Each handle is checked, and the argument list ends with a null name.
     unsafe {
         libc::setlocale(libc::LC_CTYPE, c"".as_ptr());
-        (x.XSetLocaleModifiers)(c"".as_ptr());
-        let method = (x.XOpenIM)(display, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-        if method.is_null() {
-            return None;
-        }
+        let open = |modifiers: &CStr| {
+            (x.XSetLocaleModifiers)(modifiers.as_ptr());
+            (x.XOpenIM)(display, ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
+        };
+        let mut methods = [c"", c"@im=none"].into_iter().map(open);
+        let method = methods.find(|method| !method.is_null())?;
         let context = (x.XCreateIC)(
             method,
             c"inputStyle".as_ptr(),
@@ -782,6 +791,16 @@ unsafe fn typing(
             ptr::null_mut::<c_void>(),
         );
         (!context.is_null()).then_some(context)
+    }
+}
+
+fn modifiers(event: &xlib::XKeyEvent) -> Modifiers {
+    let mask = |bit| event.state & bit != 0;
+    Modifiers {
+        shift: mask(xlib::ShiftMask),
+        control: mask(xlib::ControlMask),
+        alt: mask(xlib::Mod1Mask),
+        logo: mask(xlib::Mod4Mask),
     }
 }
 
