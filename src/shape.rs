@@ -171,7 +171,9 @@ impl Shape {
 
     /// Packs the shape for the GPU. Details are stored as shares of the size, so they keep their
     /// precision whatever a scene unit means.
-    #[inline]
+    // Inlined for good: the form is known where a shape is written, so one branch remains.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(crate) fn instance(&self, at: Vec2) -> Instance {
         let half = self.size.abs() * 0.5;
         let mut center = at;

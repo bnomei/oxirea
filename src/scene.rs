@@ -417,7 +417,8 @@ impl Tape {
         );
     }
 
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn shape(&mut self, mut shape: Instance) {
         if self.place.opacity < 1.0 {
             // The last four bytes of the details are the border color. Rings leave them zero.
