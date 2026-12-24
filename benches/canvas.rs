@@ -4,10 +4,11 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{blind, bodies, font, record_bodies, show, SCREEN};
+use common::{blind, bodies, font, record_bodies, record_world, show, SCREEN};
 use divan::counter::ItemsCount;
 use divan::{black_box, Bencher};
 use oxirea::prelude::*;
+use oxirea::testkit::Stage;
 
 fn main() {
     divan::main();
@@ -74,6 +75,40 @@ fn unchanged_sprites(bencher: Bencher, count: usize) {
         show(&mut stage, black_box(&scene));
         assert!(!stage.painted());
     });
+}
+
+/// All the CPU does for a whole frame of a game: recording, sorting, setting type and drawing.
+#[divan::bench]
+fn world(bencher: Bencher) {
+    let (mut stage, sheet) = blind();
+    let (font, mut bodies, mut scene) = (font(), bodies(300), Scene::default());
+    bencher.bench_local(|| {
+        for body in &mut bodies {
+            body.at.x += 0.5;
+        }
+        scene.clear();
+        record_world(&mut scene, &font, sheet, black_box(&bodies));
+        show(&mut stage, &scene);
+        assert!(stage.painted());
+    });
+}
+
+/// The first frame of a page of text: every glyph is new.
+#[divan::bench]
+fn new_letters(bencher: Bencher) {
+    let font = font();
+    let mut scene = Scene::new();
+    for (row, size) in [16.0, 18.0, 32.0].into_iter().enumerate() {
+        let text = "Changes are saved: PLAY 0123456789, jumps over the lazy dog";
+        let at = (20.0, 50.0 + 50.0 * row as f32);
+        scene.text(&font, text, at, size, Color::WHITE);
+    }
+    bencher
+        .with_inputs(|| Stage::blind(SCREEN.x, SCREEN.y))
+        .bench_local_values(|mut stage| {
+            show(&mut stage, black_box(&scene));
+            stage
+        });
 }
 
 /// One track in four panes, each with its own camera.

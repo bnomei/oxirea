@@ -37,6 +37,12 @@ fn mixed_colors(bencher: Bencher) {
 }
 
 #[divan::bench]
+fn parsed_font(bencher: Bencher) {
+    let bytes = include_bytes!("../assets/Cantarell-Regular.ttf");
+    bencher.bench_local(|| Font::from_bytes(black_box(bytes)).unwrap());
+}
+
+#[divan::bench]
 fn packed_into_an_atlas(bencher: Bencher) {
     let image = Image::filled(EDGE, EDGE, Color::rgba(200, 100, 50, 128)).unwrap();
     bencher

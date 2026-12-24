@@ -4,7 +4,7 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{bodies, font, record_bodies, record_menu, sheet, show, SCREEN};
+use common::{bodies, font, record_bodies, record_menu, record_world, sheet, show, SCREEN};
 use divan::Bencher;
 use oxirea::prelude::*;
 use oxirea::testkit::Stage;
@@ -31,6 +31,41 @@ fn swarm(bencher: Bencher, count: usize) {
         }
         scene.clear();
         record_bodies(&mut scene, sheet, &bodies);
+        show(&mut stage, &scene);
+        stage.finish();
+    });
+}
+
+/// A game world with everything in it.
+#[divan::bench]
+fn world(bencher: Bencher) {
+    let (mut stage, sheet) = stage();
+    let (font, mut bodies, mut scene) = (font(), bodies(300), Scene::default());
+    bencher.bench_local(|| {
+        for body in &mut bodies {
+            body.at.x += 0.5;
+        }
+        scene.clear();
+        record_world(&mut scene, &font, sheet, &bodies);
+        show(&mut stage, &scene);
+        stage.finish();
+    });
+}
+
+/// Sprites and strokes in turn, so nothing can share a draw call.
+#[divan::bench(args = [100, 1_000])]
+fn draw_calls(bencher: Bencher, count: usize) {
+    let (mut stage, sheet) = stage();
+    let (bodies, mut scene) = (bodies(count / 2), Scene::new());
+    let mut turn = 0.0;
+    bencher.bench_local(|| {
+        turn = 1.0 - turn;
+        scene.clear();
+        for body in &bodies {
+            let at = body.at + turn;
+            scene.sprite(at, Sprite::new(sheet.cell(16, 16, body.cell)));
+            scene.stroke(&[at, at + vec2(4.0, 2.0)], 2.0, Color::WHITE);
+        }
         show(&mut stage, &scene);
         stage.finish();
     });

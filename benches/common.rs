@@ -91,6 +91,37 @@ pub fn record_menu(scene: &mut Scene<u16>, touch: &Touch<u16>, font: &Font, icon
     }
 }
 
+/// A game world as most frames show it: 920 tiles, 300 bodies sorted by depth, each with a
+/// shadow, and a HUD with a dial, a score and a button.
+pub fn record_world(scene: &mut Scene<u16>, font: &Font, sheet: Region, bodies: &[Body]) {
+    for y in 0..23u16 {
+        for x in 0..40u16 {
+            let tile = Sprite::new(sheet.cell(16, 16, (x * 7 + y * 13) % 64));
+            let at = vec2(f32::from(x), f32::from(y)) * 32.0 + 16.0;
+            scene.sprite(at, tile.with_size((32.0, 32.0)));
+        }
+    }
+    for body in bodies {
+        scene.group(Group::ordered(body.at.y as i32), |scene| {
+            let shade = Shape::ellipse((14.0, 6.0), Color::rgba(0, 0, 0, 90));
+            scene.shape(body.at + vec2(0.0, 8.0), shade);
+            scene.sprite(body.at, Sprite::new(sheet.cell(16, 16, body.cell)));
+        });
+    }
+    scene.group(Group::ordered(10_000), |scene| {
+        scene.shape((60.0, 60.0), Shape::ring(40.0, 8.0, Color::hex(0x33415C)));
+        scene.shape(
+            (60.0, 60.0),
+            Shape::arc(40.0, 8.0, 0.0..0.7, Color::hex(0xF2A541)),
+        );
+        scene.text(font, "12 450", (1140.0, 40.0), 28.0, Color::WHITE);
+        let button = Rect::new(1100.0, 640.0, 160.0, 56.0);
+        scene.panel(button, 12.0, Color::hex(0x33415C));
+        scene.text(font, "Build", (1150.0, 676.0), 22.0, Color::WHITE);
+        scene.zone(1, button);
+    });
+}
+
 /// Shows a scene on the whole window.
 pub fn show<Z: 'static>(stage: &mut Stage, scene: &Scene<Z>) {
     stage.frame(1.0 / 60.0, &mut |frame| {
