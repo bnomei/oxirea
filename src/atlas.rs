@@ -71,9 +71,11 @@ impl Region {
     #[inline]
     pub fn cell(self, width: u16, height: u16, index: u16) -> Self {
         let columns = self.area[2].checked_div(width).unwrap_or(0);
-        let place = index.checked_div(columns).and_then(|row| {
+        // Floats divide faster, and 16 bits by 16 bits never round up to the next row.
+        let row = (f32::from(index) / f32::from(columns)) as u16;
+        let place = (columns > 0).then_some(()).and_then(|()| {
             Some((
-                (index % columns).checked_mul(width)?,
+                (index - row * columns).checked_mul(width)?,
                 row.checked_mul(height)?,
             ))
         });
