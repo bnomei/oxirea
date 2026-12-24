@@ -661,8 +661,11 @@ impl Graphics {
         if let (Some(last), Some(batch)) = (last, recording.batches.last_mut()) {
             let fits = run.texture.is_none() || run.texture == last.texture;
             if run.kind == last.kind && fits && run.clip == last.clip {
-                let items = &tape.instances[first..first + count];
-                recording.instances.extend_from_slice(items);
+                match &tape.instances[first..first + count] {
+                    // One item is copied faster without a library call.
+                    [item] => recording.instances.push(*item),
+                    items => recording.instances.extend_from_slice(items),
+                }
                 batch.count += run.count;
                 return Some(last);
             }
