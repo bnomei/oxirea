@@ -916,6 +916,19 @@ fn unloaded_pictures_vanish_and_never_become_others() {
     scene.quad(Some(new), square(4.0));
     scene.stroke(&[vec2(20.0, 24.0), vec2(28.0, 24.0)], 8.0, INK);
     assert_eq!(at(&show(&mut stage, &scene), 8, 8), BLUE);
+    // Frames later the old one's place is free for another picture, but its name is not.
+    let next = load(
+        &mut stage,
+        Filter::Nearest,
+        &[&Image::filled(8, 8, RED).unwrap()],
+    )[0];
+    scene.clear();
+    scene.sprite((8.0, 8.0), Sprite::new(old));
+    scene.sprite((24.0, 8.0), Sprite::new(next));
+    scene.sprite((8.0, 24.0), Sprite::new(new));
+    let image = show(&mut stage, &scene);
+    assert_eq!([at(&image, 8, 8), at(&image, 24, 8)], [PAPER, RED]);
+    assert_eq!(at(&image, 8, 24), BLUE);
 }
 
 #[test]
