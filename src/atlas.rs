@@ -311,13 +311,18 @@ impl Page {
 /// right on such pixels: a transparent neighbor then adds no color of its own.
 fn premultiply(from: &[u8], to: &mut [u8]) {
     for (to, from) in to.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
-        let a = u32::from(from[3]);
-        // Exact for every byte pair: `(v + 128) * 257 >> 16` divides by 255 with rounding.
-        let scale = |c: u8| (((u32::from(c) * a + 128) * 257) >> 16) as u8;
-        to[0] = scale(from[0]);
-        to[1] = scale(from[1]);
-        to[2] = scale(from[2]);
-        to[3] = from[3];
+        let pixel = u32::from_le_bytes([from[0], from[1], from[2], from[3]]);
+        let a = pixel >> 24;
+        // Two channels at once, each in 16 bits of its own. Exact for every byte pair: with
+        // `v + 128` as `t`, `(t + (t >> 8)) >> 8` divides by 255 with rounding.
+        let scale = |pair: u32| {
+            let t = pair * a + 0x0080_0080;
+            ((t + (t >> 8 & 0x00FF_00FF)) >> 8) & 0x00FF_00FF
+        };
+        let red_blue = scale(pixel & 0x00FF_00FF);
+        // An alpha of 255 times `a` stays `a`.
+        let green_alpha = scale(pixel >> 8 & 0xFF | 0x00FF_0000);
+        to.copy_from_slice(&(red_blue | green_alpha << 8).to_le_bytes());
     }
 }
 
