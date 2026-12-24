@@ -80,9 +80,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.87
-        with:
-          targets: aarch64-apple-darwin, aarch64-apple-ios
+      # Under exactly the name that `cargo +1.87` looks for, with every target it checks.
+      - run: rustup toolchain install 1.87 --profile minimal --target aarch64-apple-darwin,aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
