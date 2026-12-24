@@ -294,10 +294,12 @@ pub(crate) struct Place {
 }
 
 impl Place {
+    #[inline]
     fn point(&self, at: Vec2) -> Vec2 {
         at * self.scale + self.offset
     }
 
+    #[inline]
     fn color(&self, color: [u8; 4]) -> [u8; 4] {
         if self.opacity >= 1.0 {
             return color;
@@ -454,7 +456,9 @@ impl Tape {
         }
     }
 
-    #[inline]
+    // Inlined for the same reason as `Scene::sprite`.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn push(&mut self, kind: RunKind, texture: Option<TextureId>, mut instance: Instance) {
         instance.center = self.place.point(instance.center.into()).into();
         instance.half = (Vec2::from(instance.half) * self.place.scale).into();
