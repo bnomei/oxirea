@@ -232,6 +232,10 @@ impl Shape {
 /// `part` of `whole` in steps of 1/65535, at most all of it.
 #[inline]
 fn share(part: f32, whole: f32) -> u16 {
+    // Known while compiling for shapes without a border, which then divide nothing.
+    if part <= 0.0 {
+        return 0;
+    }
     ((part / whole).clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
 }
 

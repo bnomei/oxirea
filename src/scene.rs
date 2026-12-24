@@ -312,8 +312,10 @@ impl Place {
         self.fade(color)
     }
 
-    // Kept apart, or the compiler fades every item before it looks whether to.
+    // Kept apart, or the compiler fades every item before it looks whether to, and copies this
+    // into every place that records.
     #[cold]
+    #[inline(never)]
     fn fade(&self, [r, g, b, a]: [u8; 4]) -> [u8; 4] {
         Color::rgba(r, g, b, a).faded(self.opacity).bytes()
     }
