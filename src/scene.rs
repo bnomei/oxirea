@@ -300,7 +300,12 @@ impl Place {
         if self.opacity >= 1.0 {
             return color;
         }
-        let [r, g, b, a] = color;
+        self.fade(color)
+    }
+
+    // Kept apart, or the compiler fades every item before it looks whether to.
+    #[cold]
+    fn fade(&self, [r, g, b, a]: [u8; 4]) -> [u8; 4] {
         Color::rgba(r, g, b, a).faded(self.opacity).bytes()
     }
 }
