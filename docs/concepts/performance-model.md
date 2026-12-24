@@ -43,6 +43,16 @@ The same holds for targets. Draw a target in every frame that shows it; it is pa
 when its recording, its clear color or a picture in it changed. That pays off when the backdrop
 covers many pixels several times over, not for a handful of sprites.
 
+## What hidden things cost
+
+Items outside the camera are copied and compared like all others, about a nanosecond each, and the
+GPU drops them before it paints a pixel. Recording an item costs two to four times as much as
+copying it. So a level of up to three screens is best recorded once, with a camera that moves over
+it. In a wider one, record what is in view anew every frame.
+
+Mesa's software renderer is the exception. There 9,000 hidden tiles double the time of a frame.
+`wide_level` in `benches/frame.rs` measures it.
+
 ## Memory
 
 - An atlas page takes four bytes per pixel on the GPU, 16 MB for a full page of 2048 by 2048. The
