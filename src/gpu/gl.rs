@@ -503,7 +503,6 @@ impl Backend for Gl {
             self.draw(batch, canvas, params, vertices);
         }
         self.presents |= attachment == Attachment::Window;
-        self.check("painting")?;
         Ok(true)
     }
 
