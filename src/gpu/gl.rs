@@ -143,7 +143,7 @@ pub(crate) struct Gl {
     quads: Program,
     effects: Vec<Program>,
     textures: Vec<Option<Texture>>,
-    /// Bound while a batch shows no picture.
+    /// Bound until a batch shows a picture.
     nothing: glow::Texture,
     glyphs: glow::Texture,
     stream: glow::Buffer,
@@ -483,13 +483,14 @@ impl Backend for Gl {
             gl.active_texture(glow::TEXTURE0 + GLYPH_UNIT);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.glyphs));
             gl.active_texture(glow::TEXTURE0 + PAGE_UNIT);
+            gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(self.nothing));
         }
         let (params, vertices) = (parts[0].len(), parts[0].len() + parts[1].len());
         for batch in &recording.batches {
+            // A batch without a picture leaves the last one bound.
             let page = batch
                 .texture
-                .and_then(|used| self.textures[used.slot as usize].as_ref())
-                .map_or(self.nothing, |texture| texture.id);
+                .and_then(|used| self.textures[used.slot as usize].as_ref());
             let [x, y, w, h] = batch.scissor.map(|v| v as i32);
             let y = if framebuffer.is_some() {
                 y
@@ -497,7 +498,9 @@ impl Backend for Gl {
                 height as i32 - y - h
             };
             unsafe {
-                self.gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(page));
+                if let Some(page) = page {
+                    self.gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(page.id));
+                }
                 self.gl.scissor(x, y, w, h);
             }
             self.draw(batch, canvas, params, vertices);
