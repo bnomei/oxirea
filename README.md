@@ -9,21 +9,23 @@
 [![Discord](https://flat.badgen.net/badge/discord/bnomei?color=7289da&icon=discord&label)](https://discordapp.com/users/bnomei)
 [![Buymecoffee](https://flat.badgen.net/badge/icon/donate?icon=buymeacoffee&color=FF813F&label)](https://www.buymeacoffee.com/bnomei)
 
-Oxirea is a Rust library for 2D games on iOS, macOS, and Linux. It runs the platform event loop,
-delivers input, and renders scenes with Metal on Apple platforms and OpenGL ES on Linux.
-You supply a frame callback that updates your game, draws the scene, and decides when to run again.
+Oxirea is a Rust library for 2D games on iOS, macOS, and Linux built to use almost no CPU
+when nothing is happening. Your frame callback can run at the display refresh rate during play
+and let the loop sleep on a static screen. Oxirea handles platform events and renders with Metal
+on Apple platforms and OpenGL ES on Linux.
 
 **Status:** Oxirea 0.1.0 is the [first release](CHANGELOG.md).
 Minor `0.x` releases may change the public API. [CI](.github/workflows/ci.yml) runs the same
 pixel tests on macOS and Linux and builds the examples for the iOS simulator.
 
-**Recorded scenes** · **Touch and mouse gestures** · **Event-driven frames** · **Headless tests**
+**Near-zero idle CPU** · **Recorded scenes** · **Touch and mouse gestures** · **Headless tests**
 
 ## When Oxirea fits
 
-Use Oxirea when you want to keep your simulation independent of the window and renderer. For
-example, a puzzle game can animate a move at the display refresh rate, wait for the next tap,
-and replay the same move in a test without opening a window.
+Use Oxirea when you want idle screens to stop updating and drawing until something changes.
+A puzzle game can animate a move at the display refresh rate, then sleep until the next tap.
+You can also replay the move in a test without opening a window because the simulation stays
+independent of the window and renderer.
 
 Your game owns entities, rules, layout, audio, networking, and persistence. You can use plain
 Rust structs, an ECS such as [Moirai](https://github.com/bnomei/moirai), or a signal graph such
@@ -82,7 +84,8 @@ fn main() -> Result<(), RunError> {
 ```
 
 Run `cargo run`. Click the blue panel to turn it gold. Click outside it and the color stays
-the same. Click the panel again to turn it blue.
+the same. Click the panel again to turn it blue. Between events, `Flow::Wait` lets Oxirea sleep
+instead of running the callback every refresh.
 
 ## How a frame works
 
@@ -146,6 +149,20 @@ without a graphics device. Use `Stage::new` to render offscreen and check pixels
 `Stage::picture`. See [Test a frame without a window](docs/guides/test-a-frame.md).
 
 ## Performance
+
+### Static screens use almost no CPU
+
+In three Macroquad-to-Oxirea 0.1.1 migrations, median idle process CPU use fell from
+**468–985% to 0.0–1.5%**. Each median comes from three alternating Linux release runs with
+Mesa software rendering. On this scale, 100% is one logical core. A reading of 0.0% means
+the short sample registered no CPU use.
+
+The Macroquad builds kept drawing while idle. The Oxirea builds let static screens wait for
+input or a scheduled update instead of running a continuous frame loop. This measures the
+savings from skipping idle frames under software rendering; it does not compare rendering at
+matched frame rates or predict the same percentages on a hardware GPU.
+
+### Moving sprites at 60 Hz
 
 In a 1280 × 720 window at 60 Hz, the moving-sprite workload used **1.37 ms of process CPU time
 per frame** for 10,000 sprites. This measures CPU use across the process, not GPU time or
