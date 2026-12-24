@@ -3,7 +3,9 @@
 All notable public API changes to Oxirea are documented here. The crate follows
 [Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html).
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-24
+
+First release of `oxirea-for-games`. Import the library as `oxirea`.
 
 ### Added
 

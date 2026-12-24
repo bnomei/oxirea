@@ -1,8 +1,9 @@
 # Oxirea
 
-[![Version](https://img.shields.io/badge/version-0.1.0%20unreleased-orange)](CHANGELOG.md)
+[![Crates.io Version](https://img.shields.io/crates/v/oxirea-for-games)](https://crates.io/crates/oxirea-for-games)
+[![Crates.io Downloads](https://img.shields.io/crates/d/oxirea-for-games)](https://crates.io/crates/oxirea-for-games)
 [![CI](https://github.com/bnomei/oxirea/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bnomei/oxirea/actions/workflows/ci.yml)
-[![Documentation](https://img.shields.io/badge/docs-Oxirea-blue)](docs/README.md)
+[![docs.rs](https://img.shields.io/docsrs/oxirea-for-games)](https://docs.rs/oxirea-for-games)
 [![MSRV](https://img.shields.io/badge/MSRV-1.87-blue)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Discord](https://flat.badgen.net/badge/discord/bnomei?color=7289da&icon=discord&label)](https://discordapp.com/users/bnomei)
@@ -12,7 +13,7 @@ Oxirea is a Rust library for 2D games on iOS, macOS, and Linux. It runs the plat
 delivers input, and renders scenes with Metal on Apple platforms and OpenGL ES on Linux.
 You supply a frame callback that updates your game, draws the scene, and decides when to run again.
 
-**Status:** Oxirea 0.1.0 is [unreleased](CHANGELOG.md). Use a Git dependency until publication.
+**Status:** Oxirea 0.1.0 is the [first release](CHANGELOG.md).
 Minor `0.x` releases may change the public API. [CI](.github/workflows/ci.yml) runs the same
 pixel tests on macOS and Linux and builds the examples for the iOS simulator.
 
@@ -39,13 +40,10 @@ XWayland, EGL, and OpenGL ES 3. For iOS, see [Run the examples](#run-the-example
 The Cargo package is `oxirea-for-games`. The Rust library is `oxirea`, so you import it with
 `use oxirea::prelude::*;`. The `--rename` flag also keeps the dependency key short in `Cargo.toml`.
 
-You need Git access to the repository. If you use a Git credential helper, set
-`CARGO_NET_GIT_FETCH_WITH_CLI=true` so Cargo uses your Git configuration.
-
 ```bash
 cargo new color-switch
 cd color-switch
-cargo add oxirea-for-games --rename oxirea --git https://github.com/bnomei/oxirea
+cargo add oxirea-for-games --rename oxirea
 ```
 
 ### Draw a panel that responds to a tap
@@ -135,12 +133,12 @@ for full-screen layout.
 
 ## Features
 
-Oxirea enables no optional features by default. To test a game that already depends on Oxirea,
-add the same source under `[dev-dependencies]` in `Cargo.toml`:
+Oxirea enables no optional features by default. To enable `testkit` only for tests and examples,
+add Oxirea under `[dev-dependencies]` in `Cargo.toml`:
 
 ```toml
 [dev-dependencies]
-oxirea = { package = "oxirea-for-games", git = "https://github.com/bnomei/oxirea", features = ["testkit"] }
+oxirea = { package = "oxirea-for-games", version = "0.1", features = ["testkit"] }
 ```
 
 `testkit` exposes the lessons and `testkit::Stage`. Use `Stage::blind` to test rules and input
