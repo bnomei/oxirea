@@ -368,6 +368,75 @@ fn groups_move_fade_clip_and_reorder() {
     assert_eq!([at(&ordered, 2, 2), at(&ordered, 12, 2)], [GREEN, INK]);
 }
 
+/// Random items of every kind in one sorted scene look like a scene for each, drawn in order.
+#[test]
+fn a_sorted_scene_equals_its_items_drawn_one_by_one() {
+    let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
+    let mut stage = stage();
+    let old = Image::filled(8, 8, RED).unwrap();
+    let mut atlas = AtlasBuilder::new(Filter::Nearest);
+    let gone = atlas.add(&old).unwrap();
+    let loaded = stage.graphics().load(atlas).unwrap();
+    stage.graphics().unload(loaded);
+    let arts = [
+        load(&mut stage, Filter::Nearest, &[&quarters(8)])[0],
+        load(&mut stage, Filter::Linear, &[&quarters(12)])[0],
+        gone,
+    ];
+    let mut seed = 99u32;
+    let mut random = |most: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % most
+    };
+    for round in 0..40 {
+        let mut items: Vec<_> = (0..30)
+            .map(|_| {
+                let clip = match random(4) {
+                    0 => Some(Rect::new(8.0, 8.0, 30.0, 40.0)),
+                    1 => Some(Rect::new(90.0, 0.0, 9.0, 9.0)),
+                    _ => None,
+                };
+                let at = vec2(random(64) as f32, random(64) as f32);
+                (random(6) as i32 - 2, clip, random(6) as usize, at)
+            })
+            .collect();
+        let draw = |scene: &mut Scene, kind: usize, at: Vec2| match kind {
+            0..=2 => scene.sprite(at, Sprite::new(arts[kind])),
+            3 => scene.shape(at, Shape::ring(9.0, 3.0, GREEN)),
+            4 => scene.text(&font, "ox", at, 14.0, INK),
+            _ => scene.stroke(&[at, at + 9.0], 3.0, BLUE),
+        };
+        let mut sorted = Scene::new();
+        for &(order, clip, kind, at) in &items {
+            let group = Group {
+                clip,
+                ..Group::ordered(order)
+            };
+            sorted.group(group, |scene| draw(scene, kind, at));
+        }
+        items.sort_by_key(|item| item.0);
+        let single = items.iter().map(|&(_, clip, kind, at)| {
+            let mut scene = Scene::new();
+            let group = Group {
+                clip,
+                ..Group::default()
+            };
+            scene.group(group, |scene| draw(scene, kind, at));
+            scene
+        });
+        let single: Vec<_> = single.collect();
+        let sorted = show(&mut stage, &sorted);
+        stage.frame(0.0, &mut |frame| {
+            let camera = frame.screen.camera();
+            let mut window = frame.graphics.window(PAPER);
+            single.iter().for_each(|scene| window.draw(scene, camera));
+            Flow::Wait
+        });
+        let plain = stage.picture().unwrap();
+        assert!(sorted == plain, "round {round}");
+    }
+}
+
 #[test]
 fn items_after_a_sorted_group_stay_on_top_and_whole() {
     let mut stage = stage();

@@ -566,6 +566,7 @@ impl Canvas<'_> {
         let mut recording = std::mem::take(&mut graphics.surface(onto).next);
         if let Some(lens) = Lens::new(camera, self.scale, recording.size) {
             let mut order = std::mem::take(&mut graphics.sorted);
+            let mut last = None;
             if tape.unsorted {
                 order.clear();
                 order.extend((0..).zip(&tape.runs).map(|(place, run)| {
@@ -575,11 +576,11 @@ impl Canvas<'_> {
                 order.sort_unstable();
                 for &key in &order {
                     let run = &tape.runs[key as u32 as usize];
-                    graphics.copy(tape, run, &lens, onto, &mut recording);
+                    last = graphics.copy(tape, run, last, &lens, onto, &mut recording);
                 }
             } else {
                 for run in &tape.runs {
-                    graphics.copy(tape, run, &lens, onto, &mut recording);
+                    last = graphics.copy(tape, run, last, &lens, onto, &mut recording);
                 }
             }
             graphics.sorted = order;
@@ -644,28 +645,41 @@ fn pixels([from, to]: [Vec2; 2], edges: [u32; 4]) -> Option<[u32; 4]> {
 }
 
 impl Graphics {
-    /// Copies one run of a scene into the recording of an attachment.
-    fn copy(
+    /// Copies one run of a scene into the recording of an attachment. Returns the run whose
+    /// batch the next one may join, to be handed back as `last`.
+    fn copy<'t>(
         &mut self,
-        tape: &Tape,
-        run: &Run,
+        tape: &'t Tape,
+        run: &'t Run,
+        last: Option<&'t Run>,
         lens: &Lens,
         onto: Attachment,
         recording: &mut Recording,
-    ) {
-        let Some(scissor) = lens.scissor(run.clip) else {
-            return;
-        };
+    ) -> Option<&'t Run> {
+        let (first, count) = (run.first as usize, run.count as usize);
+        // Neighbors in a sorted scene mostly differ in their order alone.
+        if let (Some(last), Some(batch)) = (last, recording.batches.last_mut()) {
+            let fits = run.texture.is_none() || run.texture == last.texture;
+            if run.kind == last.kind && fits && run.clip == last.clip {
+                let items = &tape.instances[first..first + count];
+                recording.instances.extend_from_slice(items);
+                batch.count += run.count;
+                return Some(last);
+            }
+        }
+        let scissor = lens.scissor(run.clip)?;
         let texture = match run.texture {
             None => None,
             Some(id) => match self.slot(id) {
                 Some(slot) if onto != Attachment::Texture(slot) => {
                     Some(TextureUse { slot, version: 0 })
                 }
-                _ => return self.copy_without_pictures(tape, run, lens, onto, recording),
+                _ => {
+                    self.copy_without_pictures(tape, run, lens, onto, recording);
+                    return None;
+                }
             },
         };
-        let (first, count) = (run.first as usize, run.count as usize);
         let mut batch = Batch {
             kind: Kind::Instances,
             texture,
@@ -705,6 +719,7 @@ impl Graphics {
         if batch.count > 0 {
             add_batch(&mut recording.batches, batch);
         }
+        (run.kind == RunKind::Instances).then_some(run)
     }
 
     /// Draws the shapes of a run whose picture is gone.
@@ -730,7 +745,7 @@ impl Graphics {
                     texture: None,
                     ..*run
                 };
-                self.copy(tape, &single, lens, onto, recording);
+                self.copy(tape, &single, None, lens, onto, recording);
             }
         }
     }
