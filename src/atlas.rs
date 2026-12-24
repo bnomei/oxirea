@@ -294,7 +294,10 @@ impl Page {
     fn write(&mut self, image: &Image, x: u32, y: u32, stride: u32) {
         let row = stride as usize * 4;
         let bottom = (y + image.height()) as usize * row;
-        if self.pixels.len() < bottom {
+        if self.pixels.is_empty() {
+            // The system hands out zeroed memory and only counts what is written to.
+            self.pixels = vec![0; bottom.max(PAGE as usize * row)];
+        } else if self.pixels.len() < bottom {
             self.pixels.resize(bottom, 0);
         }
         let start = y as usize * row + x as usize * 4;
