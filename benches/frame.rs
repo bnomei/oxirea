@@ -36,6 +36,19 @@ fn swarm(bencher: Bencher, count: usize) {
     });
 }
 
+/// The least a painted frame can cost: one small square that changes.
+#[divan::bench]
+fn one_square(bencher: Bencher) {
+    let (mut stage, mut scene, mut turn) = (stage().0, Scene::new(), 0.0);
+    bencher.bench_local(|| {
+        turn = 1.0 - turn;
+        scene.clear();
+        scene.panel(Rect::new(turn, 0.0, 8.0, 8.0), 0.0, Color::WHITE);
+        show(&mut stage, &scene);
+        stage.finish();
+    });
+}
+
 /// A game world with everything in it.
 #[divan::bench]
 fn world(bencher: Bencher) {
