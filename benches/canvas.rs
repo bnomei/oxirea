@@ -52,6 +52,19 @@ fn sprites_in_ordered_groups(bencher: Bencher, count: usize) {
     });
 }
 
+/// Orders so fine that hardly two are equal.
+#[divan::bench(args = COUNTS)]
+fn sprites_in_finely_ordered_groups(bencher: Bencher, count: usize) {
+    let bodies = bodies(count);
+    alternate(bencher, count, |scene, sheet| {
+        for body in &bodies {
+            let sprite = Sprite::new(sheet.cell(16, 16, body.cell));
+            let order = Group::ordered((body.at.y * 1000.0) as i32);
+            scene.group(order, |scene| scene.sprite(body.at, sprite));
+        }
+    });
+}
+
 #[divan::bench(args = [2_000])]
 fn letters(bencher: Bencher, count: usize) {
     let font = font();

@@ -42,8 +42,7 @@ pub struct Graphics {
     queue: Vec<TextureSlot>,
     /// Whether the system had no surface for the window in this frame.
     missed: bool,
-    /// Order and position of each run, packed so that sorting compares plain numbers.
-    sorted: Vec<u64>,
+    sorted: Sorted,
 }
 
 /// One slot. Without an id it is free.
@@ -179,7 +178,7 @@ impl Graphics {
             scale: 1.0,
             queue: Vec::new(),
             missed: false,
-            sorted: Vec::new(),
+            sorted: Sorted::default(),
         }
     }
 
@@ -568,14 +567,9 @@ impl Canvas<'_> {
             let mut order = std::mem::take(&mut graphics.sorted);
             let mut last = None;
             if tape.unsorted {
-                order.clear();
-                order.extend((0..).zip(&tape.runs).map(|(place, run)| {
-                    // Flipping the sign bit makes negative orders the smallest.
-                    u64::from(run.order as u32 ^ 1 << 31) << 32 | place
-                }));
-                order.sort_unstable();
-                for &key in &order {
-                    let run = &tape.runs[key as u32 as usize];
+                order.sort(&tape.runs);
+                for &place in &order.places {
+                    let run = &tape.runs[place as usize];
                     last = graphics.copy(tape, run, last, &lens, onto, &mut recording);
                 }
             } else {
@@ -586,6 +580,55 @@ impl Canvas<'_> {
             graphics.sorted = order;
         }
         graphics.surface(onto).next = recording;
+    }
+}
+
+/// Puts the runs of a scene into the order they are painted in.
+#[derive(Default)]
+struct Sorted {
+    /// Positions of the runs, sorted.
+    places: Vec<u32>,
+    /// Where the runs of each order begin in `places`.
+    starts: Vec<u32>,
+    /// Order and position of each run, packed so that sorting compares plain numbers.
+    keys: Vec<u64>,
+}
+
+impl Sorted {
+    fn sort(&mut self, runs: &[Run]) {
+        let (mut low, mut high) = (i32::MAX, i32::MIN);
+        for run in runs {
+            (low, high) = (low.min(run.order), high.max(run.order));
+        }
+        let span = high.abs_diff(low) as usize;
+        self.places.clear();
+        // Orders are mostly rows or layers, so there are few of them and counting beats comparing.
+        if span <= 4 * runs.len() {
+            self.starts.clear();
+            self.starts.resize(span + 1, 0);
+            for run in runs {
+                self.starts[run.order.abs_diff(low) as usize] += 1;
+            }
+            let mut start = 0;
+            for count in &mut self.starts {
+                start += std::mem::replace(count, start);
+            }
+            self.places.resize(runs.len(), 0);
+            for (place, run) in (0..).zip(runs) {
+                let start = &mut self.starts[run.order.abs_diff(low) as usize];
+                self.places[*start as usize] = place;
+                *start += 1;
+            }
+        } else {
+            self.keys.clear();
+            self.keys.extend(
+                (0..)
+                    .zip(runs)
+                    .map(|(place, run)| u64::from(run.order.abs_diff(low)) << 32 | place),
+            );
+            self.keys.sort_unstable();
+            self.places.extend(self.keys.iter().map(|&key| key as u32));
+        }
     }
 }
 
