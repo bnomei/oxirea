@@ -240,6 +240,8 @@ impl<Z> Scene<Z> {
     /// Pictures and zones change together. Returns what `record` returns.
     ///
     /// Groups nest: an inner group is placed, faded and clipped by the outer one as well.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub fn group<R>(&mut self, group: Group, record: impl FnOnce(&mut Self) -> R) -> R {
         let outer = self.tape.enter(&group);
         let first = self.zones.len();
@@ -511,6 +513,8 @@ impl Tape {
         });
     }
 
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn enter(&mut self, group: &Group) -> Outer {
         let outer = Outer {
             place: self.place,
@@ -519,15 +523,8 @@ impl Tape {
             first: self.runs.len(),
             unsorted: self.unsorted,
         };
-        if let Some(clip) = group.clip {
-            let place = outer.place;
-            let clip =
-                Rect::from_origin_size(place.point(clip.origin()), clip.size() * place.scale);
-            // Nothing in common leaves an empty rectangle, which hides everything.
-            let clip = outer
-                .clip
-                .map_or(clip, |outer| outer.intersection(&clip).unwrap_or_default());
-            self.clip = Some(clip);
+        if let Some(clip) = &group.clip {
+            self.narrow(clip);
         }
         let offset = group.around * (1.0 - group.scale) + group.offset;
         self.place = Place {
@@ -538,6 +535,17 @@ impl Tape {
         self.floor = self.runs.len();
         self.unsorted = false;
         outer
+    }
+
+    /// Clips to `clip`, in the units of the group around it, and to what clips that group.
+    fn narrow(&mut self, clip: &Rect) {
+        let place = self.place;
+        let clip = Rect::from_origin_size(place.point(clip.origin()), clip.size() * place.scale);
+        // Nothing in common leaves an empty rectangle, which hides everything.
+        let clip = self
+            .clip
+            .map_or(clip, |outer| outer.intersection(&clip).unwrap_or_default());
+        self.clip = Some(clip);
     }
 
     fn leave(&mut self, outer: Outer, order: i32) {
