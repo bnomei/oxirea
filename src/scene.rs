@@ -241,14 +241,23 @@ impl<Z> Scene<Z> {
         let first = self.zones.len();
         let result = record(self);
         self.tape.leave(outer, group.order);
+        if self.zones.len() > first {
+            self.rank(first, group.order);
+        }
+        result
+    }
+
+    /// Sorts the zones of a group that ends and gives them the group's order. Kept apart, or
+    /// every group in a game would bring along a sort of its own.
+    #[inline(never)]
+    fn rank(&mut self, first: usize, order: i32) {
         let zones = &mut self.zones[first..];
         if !zones.is_sorted_by_key(|zone| zone.rank) {
             zones.sort_unstable_by_key(|zone| zone.rank);
         }
         for (place, zone) in (first as u32..).zip(zones) {
-            zone.rank = (group.order, place);
+            zone.rank = (order, place);
         }
-        result
     }
 }
 
