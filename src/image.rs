@@ -109,21 +109,28 @@ impl Image {
     /// Returns [`ImageError::Png`] for damaged or unsupported data.
     pub fn from_png(bytes: &[u8]) -> Result<Self, ImageError> {
         let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-        let bytes = png::Transformations::normalize_to_color8();
-        decoder.set_transformations(bytes | png::Transformations::ALPHA);
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = decoder.read_info().map_err(png_error)?;
         let size = reader.output_buffer_size();
         let size = size.ok_or(png::DecodingError::LimitsExceeded);
-        let mut pixels = vec![0; size.map_err(png_error)?];
-        let info = reader.next_frame(&mut pixels).map_err(png_error)?;
-        pixels.truncate(info.buffer_size());
-        // With alpha added, only gray pictures have fewer than four channels.
-        if info.color_type == png::ColorType::GrayscaleAlpha {
-            pixels = pixels
+        let mut data = vec![0; size.map_err(png_error)?];
+        let info = reader.next_frame(&mut data).map_err(png_error)?;
+        data.truncate(info.buffer_size());
+        let pixels = match info.color_type {
+            png::ColorType::Rgba => data,
+            png::ColorType::Rgb => data
+                .chunks_exact(3)
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect(),
+            png::ColorType::GrayscaleAlpha => data
                 .chunks_exact(2)
                 .flat_map(|p| [p[0], p[0], p[0], p[1]])
-                .collect();
-        }
+                .collect(),
+            // `normalize_to_color8` expands palettes, so only grayscale is left.
+            png::ColorType::Grayscale | png::ColorType::Indexed => {
+                data.iter().flat_map(|&g| [g, g, g, 255]).collect()
+            }
+        };
         Self::from_rgba8(info.width, info.height, pixels)
     }
 
