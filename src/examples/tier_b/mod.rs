@@ -1,6 +1,8 @@
-//! Tier B: turn fingers and the mouse into something the game understands.
+//! Match touch and primary mouse-button input to scene zones.
 //!
-//! Begin with [`b01_taps`].
+//! After [Tier A](super::tier_a), follow [`b01_taps`], [`b02_drags`], [`b03_feel`] and
+//! [`b04_fixed_step`]. Learn when to update input, read gestures and consume them.
+//! Then continue to [Tier C](super::tier_c) for scheduling and rendering techniques.
 
 pub mod b01_taps;
 pub mod b02_drags;

@@ -1,88 +1,89 @@
-# Performance model: record everything, paint what changed
+# Performance model
 
-Use this guide to predict what a frame costs and to measure the right part of it. The numbers in
-the [README](../../README.md#performance) come from one machine; the rules below hold on all.
+An idle menu, a scrolling map, and an animated character each benefit from a different kind of
+reuse. Choose what to keep based on the work you want to avoid.
 
-## What happens in a frame
+| Situation | Reuse | Work that still runs |
+| --- | --- | --- |
+| A menu waits for input | Return `Flow::Wait` | The next event, window change, or wake request can trigger a frame |
+| The camera moves over a static map | Keep the `Scene` and draw it with a new `Camera` | Copy commands, prepare batches, and render the new view |
+| Actors move over a detailed backdrop | Draw the backdrop into a `Target` and show its region as a sprite | Prepare and compare the target recording, then sample it in the window |
+| The simulation runs but nothing visible changes | Submit the same recording | Run the callback and compare recordings before skipping the repaint |
 
-```text
-record        Scene::sprite, shape, text …   packs each item once, 36 bytes
-draw          Canvas::draw                   copies the runs, sets type, sorts ordered groups
-compare       end of the frame               equal to what is shown? then stop here
-submit        only when something changed    one upload and one draw call per batch
-```
+## Frame scheduling and repainting are independent
 
-Each step is linear in the number of items. Sorting concerns ordered groups, not the items inside
-them. A warm frame allocates nothing: scenes, recordings and batches reuse their memory, which
-`tests/allocation.rs` checks.
+[Flow](../../src/host.rs) controls when the host calls the game again. Use `Continue` while
+animating, `WaitFor` for a timed update, or `Wait` when input can drive the next change.
+If a control recognizes a hold, keep requesting frames while `Touch::moving()` is true.
+Otherwise a stationary finger may produce no event at the hold threshold.
 
-## What makes a draw call
+[Graphics](../../src/graphics.rs) decides whether to repaint each surface. At the end of a
+normal frame it processes targets in first-request order, then the window. It compares each
+recording with the last valid one, including the clear color and versions of sampled textures.
+It compares commands rather than reading pixels back from the GPU. A changed target can therefore
+trigger a window repaint even when the sprite that displays it has not moved.
 
-Neighbors in drawing order join one draw call when they agree on all of this:
+Request a [cached target](../../src/examples/tier_c/c03_targets.rs) before any target that samples
+it. Record its contents each frame you display it. The cache saves repeated rendering when the
+contents match. For a few sprites, drawing them directly may cost less than another texture.
 
-- the atlas or target they show; shapes and text show none and join any neighbor
-- the camera and the clip rectangle
-- the kind of item
+## Draw order determines which items batch together
 
-There are three kinds. Sprites, shapes and text are one. Quads, triangles and strokes are another.
-Every effect is a kind of its own.
+`Canvas::draw` prepares adjacent items for a shared draw call when their camera transform,
+clip rectangle, texture requirements, and rendering method agree. Oxirea preserves visual
+order, so compatible items separated by an incompatible one cannot merge across it.
 
-A list of buttons with panels, icons and labels is therefore one draw call, as long as the icons
-share an atlas. A stroke between two sprites makes three. Record strokes together, or in one
-ordered group, when there are many of them.
+- Ordinary sprites, shapes, and text can share a batch. Shapes and text do not require a
+  separate sprite atlas. All pages of one [atlas](../../src/atlas.rs) share a texture.
+- Quads, triangles, and strokes use a separate batch type. A stroke between two ordinary
+  sprites splits the sequence into three draws.
+- Sprites using the same effect can batch together. Switching effects starts a new batch.
 
-## What resting saves
+For example, a row of panel backgrounds, icons, and labels can fit in one draw if the icons
+share an atlas and the row shares a clip. Giving each button its own clip can split that batch.
+`Group::ordered` sorts groups before batching. Sorting has a CPU cost even when all the resulting
+items share a draw call.
 
-`Flow::Wait` asks for no more frames, so a menu nobody touches runs no code. `Touch::moving` tells
-when a finger still needs frames.
+## Budget memory and offscreen work
 
-A game that returns `Flow::Continue` still saves the GPU work of every frame that looks like the
-last one. The comparison reads the recording once and stops at the first difference.
+`Scene::clear` retains capacity. The [allocation test](../../tests/allocation.rs) checks a warmed
+workload with reusable buffers. Larger scenes, new glyphs, and new resources can still allocate.
+Keeping a large map in one scene also means copying commands for objects outside the viewport.
+Compare that approach with recording visible tiles using the `wide_level` benchmark on your
+target hardware.
 
-The same holds for targets. Draw a target in every frame that shows it; it is painted again only
-when its recording, its clear color or a picture in it changed. That pays off when the backdrop
-covers many pixels several times over, not for a handful of sprites.
+Atlas pages and render targets use four bytes per pixel for color data. A 2048 × 2048 page
+uses 16 MiB. Release unused resources with `Graphics::unload` or `Graphics::destroy_target`.
+The [glyph cache](../../src/font.rs) uses one byte per pixel and grows from 512 × 512 to
+4096 × 4096 before resetting. Animating font size creates entries at multiple raster sizes.
 
-## What hidden things cost
+## Measure the work you changed
 
-Items outside the camera are copied and compared like all others, about a nanosecond each, and the
-GPU drops them before it paints a pixel. Recording an item costs two to four times as much as
-copying it. So a level of up to three screens is best recorded once, with a camera that moves over
-it. In a wider one, record what is in view anew every frame.
-
-Mesa's software renderer is the exception. There 9,000 hidden tiles double the time of a frame.
-`wide_level` in `benches/frame.rs` measures it.
-
-## Memory
-
-- An atlas page takes four bytes per pixel on the GPU, 16 MB for a full page of 2048 by 2048. The
-  copy in main memory is dropped after loading.
-- A target takes four bytes per pixel until it is destroyed.
-- Glyphs share one page with a byte per pixel. It starts at 512 pixels, doubles up to 4096 and
-  starts over when it is full. Animating the size of text fills it quickly, because each pixel
-  size is rasterized for itself. Scale a target instead.
-- The window's recording exists twice, once as shown and once as it is being recorded.
-- Recording is compiled into the game for speed, so each place that records a sprite or a shape
-  adds about half a kilobyte of code. A loop or a helper function adds it once.
-
-## Measure the right thing
-
-Check that nothing broke, then run the bench that matches the question:
+From the repository root, run the benchmark that isolates your change:
 
 ```bash
-cargo test --all-features --locked
-
-cargo bench --all-features --bench scene    # recording
-cargo bench --all-features --bench canvas   # drawing without a GPU
-cargo bench --all-features --bench frame    # whole frames, waiting for the GPU
-cargo bench --all-features --bench touch    # matching fingers to zones
-cargo bench --all-features --bench image    # painting and packing art
+cargo bench --locked --all-features --bench scene    # Record drawing commands
+cargo bench --locked --all-features --bench canvas   # Prepare draws without rendering pixels
+cargo bench --locked --all-features --bench frame    # Render offscreen and wait for completion
+cargo bench --locked --all-features --bench touch    # Match pointer events to zones
+cargo bench --locked --all-features --bench image    # Generate images and pack atlases
 ```
 
-`canvas` uses a stage that paints nothing, so it isolates Oxirea's own work. `frame` includes the
-driver. On a Linux machine without a GPU that driver is Mesa's software renderer, so compare its
-results only with others from the same machine.
+[Canvas](../../benches/canvas.rs) uses `Stage::blind`. [Frame](../../benches/frame.rs) uses
+`Stage::new` and calls `Stage::finish` to include backend completion. Compare runs on the same
+machine and driver. A software renderer such as Mesa's llvmpipe shifts rendering work to the CPU.
 
-When a game is slow, time its own rules beside `Touch::draw` and `Canvas::draw` first. Then look at
-how many pixels are painted: large transparent sprites on top of each other cost the GPU far more
-than their number suggests.
+These historical medians come from an M4 MacBook Air with macOS 27.2 and Rust 1.99:
+
+| Operation | Median |
+| --- | ---: |
+| Record 10,000 sprites | 27 µs |
+| Record 10,000 circles | 59 µs |
+| Prepare 10,000 recorded sprites on the CPU | 11 µs |
+| Prepare the same sprites in ordered groups | 139 µs |
+| Match a tap against 5,000 zones | 13 µs |
+| Process an unchanged menu frame | 5 µs |
+
+The [README comparison](../../README.md#performance) measures whole-process CPU time in a
+windowed application. The repository benchmarks isolate individual operations and do not run
+Macroquad. Adding their medians cannot reproduce the windowed measurement.

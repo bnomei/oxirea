@@ -1,6 +1,10 @@
 //! # A02 — Pack pictures and draw sprites
 //!
-//! **Goal:** paint a sheet at startup, load it, and draw one of its cells.
+//! **Goal:** create a two-cell image, upload an atlas and draw the green cell as a sprite.
+//!
+//! Add the image to an [`AtlasBuilder`](crate::AtlasBuilder), then upload it with
+//! [`Graphics::load`](crate::Graphics::load). Select cell index 1 and enlarge it with nearest
+//! filtering. The pixel assertion checks that the sprite uses the green cell.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -28,7 +32,8 @@
 //! # }
 //! ```
 //!
-//! A [`Region`](crate::Region) is a small copyable value to keep on an entity. Sprites from one
-//! atlas, shapes and text share a draw call as long as they follow each other.
+//! A [`Region`](crate::Region) identifies part of an atlas and is a copyable value you can keep
+//! on an entity. Consecutive sprites, shapes and text can share a draw call when they use one
+//! atlas and one clip. Effects and other drawing primitives can split that batch.
 //!
 //! **Next:** [`a03_text`](super::a03_text).

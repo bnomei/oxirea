@@ -1,7 +1,7 @@
-//! Plays a game without a window: scripted input, a clock that only moves when told to, and
-//! pictures of what the window would show.
+//! Drives a game's frame callback with scripted input and a test-controlled clock.
 //!
-//! Enable the `testkit` feature under `[dev-dependencies]`.
+//! Enable `testkit` under `[dev-dependencies]`. Use [`Stage::blind`] to test state transitions
+//! without rendering or [`Stage::new`] to check pixels with the platform graphics backend.
 
 use crate::gpu::blind::Blind;
 use crate::host::{Next, Runner};
@@ -11,7 +11,11 @@ use crate::{
 };
 use glam::Vec2;
 
-/// A pretend screen.
+/// A headless host that runs one callback per [`Stage::frame`] call.
+///
+/// Queue events before the frame that should receive them. For zone-based gestures, run an
+/// initial frame to register hit areas before sending the first press. A returned [`Flow`]
+/// describes the scheduling request; the stage never schedules another callback itself.
 ///
 /// # Examples
 ///
@@ -143,7 +147,8 @@ impl Stage {
         }
     }
 
-    /// Whether the last frame painted the window. A frame equal to the one before does not.
+    /// Whether the renderer submitted the window recording in the last frame.
+    /// A blind stage reports the same decision without producing pixels.
     pub fn painted(&self) -> bool {
         self.painted
     }

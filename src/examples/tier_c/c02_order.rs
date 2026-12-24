@@ -1,6 +1,10 @@
 //! # C02 — Sort by depth in any recording order
 //!
-//! **Goal:** let whoever is further down the screen stand in front.
+//! **Goal:** draw objects with larger vertical positions in front, regardless of recording order.
+//!
+//! Wrap each object in `Group::ordered` and use its vertical position as the integer order.
+//! Higher orders draw later. Reserve a higher order for overlays; here `i32::MAX` places a
+//! white marker above both objects. The pixel assertions check the overlap and overlay.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -33,7 +37,8 @@
 //! # }
 //! ```
 //!
-//! An ECS query may visit entities in any order. Groups are sorted once, while drawing, and
-//! neighbors that share an atlas still end up in one draw call.
+//! Explicit order is useful when an ECS query visits entities in an unspecified order.
+//! Equal orders preserve recording order. After sorting, consecutive compatible items can
+//! still share a draw call when their atlas, clip and drawing pipeline allow it.
 //!
 //! **Next:** [`c03_targets`](super::c03_targets).

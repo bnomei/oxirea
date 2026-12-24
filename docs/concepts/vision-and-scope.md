@@ -1,67 +1,72 @@
-# Vision and scope: a window, a scene and a finger
+# Vision and scope
 
-Oxirea is the thin layer between a game's rules and the systems it runs on. It exists because
-several small games needed the same few things on iOS, macOS and Linux: a window that behaves,
-sharp 2D drawing, reliable touch, and no battery use while nothing happens.
+Oxirea connects a game's simulation to a native window. Its two main boundaries are `Frame`,
+which gives the game access to the host for one callback, and `Scene`, which the game can
+build, keep, and test independently of that callback.
 
-It is a library, not an engine. There is no scene tree, entity, asset pipeline or editor.
+## The game owns state across frames
 
-## What Oxirea owns and what the game owns
+Consider the [Rain lesson](../../src/examples/tier_d/d01_whole_game.rs). The game tracks the
+bucket position, falling drop, score, and loss condition. Oxirea reports a drag in window points.
+The game converts that position to world coordinates, moves the bucket, and records the result.
+The same rules work with a native window or a [scripted test](../guides/test-a-frame.md).
 
-| Oxirea owns | The game owns |
-| --- | --- |
-| The window, the display link and the clock of a frame | Rules, fixed steps, saved games and networking |
-| Packing art into atlases and handing it to the GPU | Which art exists, when it loads and when it goes |
-| Drawing scenes, targets and effects | Entities, animation, layout and camera movement |
-| Turning fingers and the mouse into taps, holds and drags | What a tap means |
-| Text events, the clipboard and the close button | Sound, gamepads and services such as StoreKit |
+| Responsibility | Oxirea | Your game |
+| --- | --- | --- |
+| Timing | Deliver input and frame times, schedule the next callback | Choose a simulation step and decide when to wait |
+| Drawing | Map coordinates, batch draws, and render scenes | Select visible objects, layout, camera, and draw order |
+| Resources | Pack images, upload atlases, and allocate render targets | Decide when to load, resize, unload, or destroy resources |
+| Interaction | Match pointers to zones and report gestures | Define controls and interpret gestures as actions |
+| Platform | Report lifecycle events and handle clipboard requests | Save state, play audio, connect services, and present native UI |
 
-`Host::native_view` returns the `NSView`, `UIView` or X11 window, so a game can put a system sheet
-or form above its picture without help from Oxirea.
+## A scene records drawing commands
 
-## A scene is a value
+A [Scene](../../src/scene.rs) stores drawing commands and named hit areas. It has no event loop
+or entity lifecycle. Record an unchanging map once and draw it with a moving camera. Clear and
+rebuild a separate scene for the actors. `Canvas::draw` copies the commands, so you can reuse
+the scene immediately. Draw both scenes on the same canvas: calling `Graphics::window` again
+starts a new window recording.
 
-`Scene` is the boundary between a game and its picture. It holds no GPU handle and borrows
-nothing, which has three consequences:
+A scene can outlive the resources it references. For example, a sprite keeps a `Region` after
+`Graphics::unload`, but that region no longer draws. A successful change to a target's size also
+invalidates earlier regions. Obtain a new `Target::region` and update any scenes that used the
+old one. See [Graphics](../../src/graphics.rs) for resource lifetimes and the
+[performance model](performance-model.md) for the cost of reusing a scene versus a target.
 
-1. Any part of a game can record into one, on any thread, in any order. `Group::ordered` restores
-   the order that matters.
-2. A test can look at a scene or play a whole game on `testkit::Stage`, without a window.
-3. Oxirea can compare two recordings and leave the GPU alone when they are equal. A game never
-   has to say what changed.
+## A press belongs to the zone where it began
 
-The price is recording everything that is visible in every frame. The
-[performance model](performance-model.md) shows what that costs.
+`Scene::zone` defines a rectangular hit area. `Touch::draw` maps zones through the camera and
+clips them to the viewport. On the next `Touch::update`, a press selects the topmost matching
+zone. This order matters: a dialog that opens in response to a click cannot capture that same
+press with its new controls.
 
-## Zones instead of widgets
+For a [drag](../../src/examples/tier_b/b02_drags.rs), `Gesture::zone` identifies the source and
+`Gesture::over` identifies the zone under the pointer now. A game can use the first to select
+an inventory item and the second to choose its destination. Read [Input](../../src/input.rs)
+directly for gestures that combine multiple pointers or require raw event order.
 
-There is no button type. A game draws whatever it likes and names a rectangle: `scene.zone(name,
-rect)`. `Touch` matches fingers to the zones of the last picture and reports gestures by name.
+## Integrate a simulation or signal graph
 
-`Touch::feel` answers how a zone should look right now, so press, hover and hold effects need no
-state in the game. Zones move, scale and clip with the group they are recorded in.
+Call `Touch::update` once per frame, even when the simulation runs at a lower rate. Let each
+simulation step read pending input, then call `Touch::consume`. This preserves a tap between
+steps and prevents the next step from applying it twice. The [fixed-step lesson](../../src/examples/tier_b/b04_fixed_step.rs)
+shows both cases.
 
-Two-finger gestures and flicks are left out on purpose. `Input::pointers` has every finger for a
-game that needs them.
+- With [Moirai](https://github.com/bnomei/moirai), keep positions and visual components in the
+  ECS world. After the update systems run, query the visible entities and record a scene.
+  Use `Group::ordered` when draw order differs from query order.
+- With [Wyrd](https://github.com/bnomei/wyrd), sample a control such as `touch.touched(Zone::Pad)`
+  into a graph input. Settle the graph, apply the output to the game state, then draw the gate
+  in its new position. Oxirea needs neither graph handles nor entity IDs to draw it.
 
-## Next to an ECS or a signal graph
+## Handle platform lifecycle events
 
-Oxirea depends on neither, and connects to both through plain data.
+Call [`run`](../../src/host.rs) on the main thread. On focus loss, Oxirea releases held keys
+and cancels active pointers. Handle `Event::Suspended` and `Event::CloseRequested` in the
+callback if you need to save progress. On iOS, `run` never returns and `Flow::Exit` behaves
+like `Flow::Wait`. On macOS, quitting from the Dock can also terminate the process without
+returning from `run`.
 
-- With an ECS such as [Moirai](https://github.com/bnomei/moirai), keep `Sprite`, `Shape` and
-  positions as components. One system walks them and records a `Scene`, which is a resource.
-- With a signal graph such as [Wyrd](https://github.com/bnomei/wyrd), sample `Touch` into senses
-  before the graph settles, and read its outputs while recording. `Touch::touched` and
-  `Touch::pressed` keep a tap that came and went between two steps.
-
-In both cases call `Touch::consume` where the step has read them, not once per frame.
-
-## What stays the same on every system
-
-The same source draws the same shapes, because Metal and OpenGL ES compile one shared shader. The
-pixel tests run on both. Events have one vocabulary and one order: losing the window's focus
-releases every key and cancels every finger, and a suspended game sees `Event::Suspended` before
-its frames stop.
-
-Some things differ because the systems do. iOS apps fill the screen and never end themselves.
-Linux means X11, also through XWayland. Windows, Android and the web are not supported.
+`Host::native_view` exposes the platform's `UIView`, `NSView`, or X11 window ID for integrations
+such as a native settings sheet. It returns null on a test stage. Keep platform-specific code
+outside the simulation so the same rules run in tests.

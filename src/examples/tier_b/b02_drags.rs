@@ -1,6 +1,10 @@
 //! # B02 — Drag an item onto a slot
 //!
-//! **Goal:** follow a finger and see what it lets go over.
+//! **Goal:** move an item by drag deltas and identify the zone under its release position.
+//!
+//! Use `Scene::drag_zone` for the item and `Scene::zone` for the destination. A gesture's
+//! `zone` identifies the contact's original zone; `over` identifies the topmost zone under
+//! its current position. Recording the slot last makes it the drop destination on overlap.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -41,7 +45,10 @@
 //! assert_eq!(placed, Some(Zone::Slot(3)));
 //! ```
 //!
-//! A drag starts after eight points, so a shaky tap stays a tap. The first
-//! [`Drag`](crate::GestureKind::Drag) then covers the whole way, and nothing jumps.
+//! A drag starts after movement exceeds eight window points. The first
+//! [`Drag`](crate::GestureKind::Drag) includes movement from the press position; later deltas
+//! continue from the last reported position. These deltas use window points, so convert them
+//! before applying them to a world with a differently scaled camera. Here the screen camera
+//! uses the same units as the item position. The assertions check its final position and slot.
 //!
 //! **Next:** [`b03_feel`](super::b03_feel).

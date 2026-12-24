@@ -47,17 +47,18 @@ impl Config {
     }
 }
 
-/// What the host does after a frame.
+/// Requests when the host should run the next frame callback.
 ///
-/// Whatever a game answers, a frame that looks like the one before is not painted again. Resting
-/// also saves the game's own work.
+/// Scheduling is independent of repainting. An incomplete render can require another frame
+/// even when the game requests a wait. A close request overrides the callback's return value
+/// unless the game calls [`Host::keep_open`].
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Flow {
-    /// Draw again at the next display refresh.
+    /// Request a callback at the next display refresh.
     Continue,
-    /// Rest until input, a window change or a [`Waker`].
+    /// Wait for input, a window change, or a call to [`Waker::wake`].
     Wait,
-    /// Like `Wait`, but no longer than this.
+    /// Wait for the same events as [`Flow::Wait`] or until the duration expires.
     WaitFor(Duration),
     /// End the game. iOS apps do not end themselves, so there it is the same as `Wait`.
     Exit,
@@ -114,13 +115,14 @@ impl fmt::Debug for Waker {
     }
 }
 
-/// Clock of one frame.
+/// Simulation delta and elapsed time, in seconds. Both start at zero.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Time {
-    /// Seconds since the previous frame. At most a tenth of a second, and one ordinary frame
-    /// after a rest or suspension, so nothing jumps.
+    /// Time since the last callback, capped at 0.1 seconds during continuous updates and
+    /// 1/60 second after waiting or suspension. Use this to advance animations.
     pub delta: f32,
-    /// Seconds since the first frame, rests included. Stands still while suspended.
+    /// Time since the first frame, including waits. On resume, only the capped delta counts
+    /// toward elapsed time for the suspended interval.
     pub elapsed: f64,
 }
 
@@ -220,8 +222,8 @@ impl Host {
         self.resize = Some(Vec2::new(width, height).max(Vec2::ONE));
     }
 
-    /// The `NSView`, `UIView` or X11 window id, for sheets and forms the game owns. Null on a
-    /// test stage.
+    /// Returns the host's `NSView` on macOS, `UIView` on iOS, or X11 window ID on Linux.
+    /// The host retains ownership. A headless test stage returns null.
     pub fn native_view(&self) -> *mut c_void {
         self.view
     }

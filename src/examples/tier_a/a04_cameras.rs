@@ -1,6 +1,10 @@
 //! # A04 — Look at a world through cameras
 //!
-//! **Goal:** draw a world and a head-up display with their own cameras.
+//! **Goal:** draw a world and a heads-up display with separate cameras.
+//!
+//! Fit the world rectangle into the screen, then draw the display with the screen camera in
+//! window points. Draw the display second so it overlays the world. The assertions check a
+//! coordinate conversion and the pixels from both scenes.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -27,7 +31,9 @@
 //! # }
 //! ```
 //!
-//! A [`Camera`](crate::Camera) is a rectangle of the world and the rectangle of the window that
-//! shows it. Two cameras on two halves make a split screen.
+//! A [`Camera`](crate::Camera) maps a world rectangle into a canvas viewport.
+//! `Camera::fit` preserves the aspect ratio and centers the result in the available area.
+//! `Camera::to_world` converts pointer positions back to world coordinates. For a split-screen
+//! view, give each camera a separate viewport.
 //!
 //! **Next:** [`b01_taps`](crate::examples::tier_b::b01_taps).

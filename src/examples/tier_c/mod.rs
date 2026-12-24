@@ -1,6 +1,7 @@
-//! Tier C: draw less, share more, and write effects.
+//! Schedule frames, control draw order, reuse render targets and apply sprite effects.
 //!
-//! Begin with [`c01_resting`].
+//! After [Tier B](super::tier_b), follow [`c01_resting`], [`c02_order`], [`c03_targets`] and
+//! [`c04_effects`]. Then combine the techniques in [Tier D](super::tier_d).
 
 pub mod c01_resting;
 pub mod c02_order;

@@ -1,6 +1,10 @@
 //! # A01 — Draw your first frame
 //!
-//! **Goal:** record a scene and show it on the window.
+//! **Goal:** record a panel and a circle, then verify the rendered pixels without a window.
+//!
+//! Create a [`Scene`](crate::Scene), record its contents in a frame closure and draw it with
+//! the screen camera. [`Stage::new`](crate::testkit::Stage::new) provides an offscreen graphics
+//! backend; it returns an error if no usable backend is available.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -26,7 +30,9 @@
 //! # }
 //! ```
 //!
-//! A [`Scene`](crate::Scene) is plain data. It needs no window and no GPU, so any part of a
-//! game can record into one. Later items lie above earlier ones.
+//! Recording a scene needs neither a window nor a GPU. Drawing it uses the graphics backend.
+//! With the default draw order, later items appear above earlier ones, so the white circle
+//! covers the blue panel. The pixel assertions check the background and both shapes.
+//! `Flow::Wait` asks the windowed host to wait instead of requesting continuous frames.
 //!
 //! **Next:** [`a02_sprites`](super::a02_sprites).

@@ -1,12 +1,12 @@
 [package]
-name = "oxirea"
+name = "oxirea-for-games"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.87"
 description = "A small 2D window, input and rendering host for games on iOS, macOS and Linux"
 readme = "README.md"
 repository = "https://github.com/bnomei/oxirea"
-documentation = "https://docs.rs/oxirea"
+documentation = "https://docs.rs/oxirea-for-games"
 license = "MIT"
 keywords = ["gamedev", "graphics", "2d", "metal", "ios"]
 categories = ["game-development", "graphics", "rendering"]
@@ -23,6 +23,9 @@ autobenches = false
 [package.metadata.docs.rs]
 all-features = true
 targets = ["aarch64-apple-darwin", "aarch64-apple-ios", "x86_64-unknown-linux-gnu"]
+
+[lib]
+name = "oxirea"
 
 [features]
 default = []

@@ -1,44 +1,45 @@
-//! A small 2D window, input and drawing host for games on iOS, macOS and Linux.
+//! Window management, input, and 2D rendering for games on iOS, macOS, and Linux.
 //!
-//! [`run`] opens a window and calls the game once per frame. The game reads [`Input`], records
-//! what it shows into a [`Scene`], draws the scene through a [`Camera`] and answers with a
-//! [`Flow`]: go on, rest or end. [`Graphics`] paints with Metal on Apple systems and with OpenGL
-//! ES on Linux, and only when the recording changed.
+//! Call [`run`] on the main thread. The startup closure receives [`Graphics`] and returns a
+//! callback that owns your game state. Each callback receives a [`Frame`] and returns a [`Flow`]
+//! to schedule the next update. Oxirea uses Metal on Apple platforms and OpenGL ES on Linux.
 //!
-//! # The way of a frame
+//! # Frame lifecycle
 //!
-//! ```text
-//! events ─► Input ─► Touch ─► game rules ─► Scene ─► Canvas ─► Metal or OpenGL ES
-//!                      ▲                      │
-//!                      └── zones shown before ┘
-//! ```
+//! 1. Read [`Input::events`] or call [`Touch::update`] to match presses to the previous frame's zones.
+//! 2. Update the simulation. Call [`Touch::consume`] after a step reads the pending gestures.
+//! 3. Record a [`Scene`] or reuse one. Draw interactive scenes with [`Touch::draw`] and other
+//!    scenes with [`Canvas::draw`]. Both copy the commands, so you can reuse the scene immediately.
+//! 4. Return [`Flow::Continue`] to animate or [`Flow::Wait`] to wait for an event. Even with
+//!    continuous updates, the renderer can skip repainting a surface whose recording still matches.
 //!
 //! | To do this | Start with |
 //! | --- | --- |
 //! | Open a window and pace frames | [`run`], [`Config`], [`Frame`], [`Flow`], [`Waker`] |
 //! | Record pictures, shapes and text | [`Scene`], [`Sprite`], [`Shape`], [`Group`], [`Font`] |
-//! | Load art, or paint it in code | [`Image`], [`AtlasBuilder`], [`Region`], [`Graphics::load`] |
+//! | Generate or load images | [`Image`], [`AtlasBuilder`], [`Region`], [`Graphics::load`] |
 //! | Cache a backdrop or add a shader | [`Target`], [`Effect`] |
 //! | React to fingers, mouse and keys | [`Touch`], [`Gesture`], [`Feel`], [`Input`], [`Event`] |
 //! | Test a game without a window | `testkit::Stage`, behind the `testkit` feature |
 //!
-//! # Units
+//! # Coordinate systems
 //!
-//! The origin is at the top left and `y` grows downwards. The window, pointers and
-//! [`Screen::safe_area`] are measured in points, pictures and targets in pixels. Scene units mean
-//! whatever the [`Camera`] makes of them. Angles are clockwise radians, colors are sRGB bytes
-//! with straight alpha.
+//! The origin is at the top left and `y` increases downward. Window coordinates, pointer
+//! positions, and [`Screen::safe_area`] use points. Images and target canvases use pixels.
+//! [`Screen::scale`] gives pixels per point. Use [`Camera::to_world`] to convert a position on
+//! the window canvas to scene coordinates. Angles use clockwise radians. [`Color`] stores sRGB
+//! bytes with straight alpha.
 //!
-//! # Learn by example
+//! # Examples and testing
 //!
-//! The `examples` module is an ordered path of short lessons that run as doctests, from a first
-//! frame to effects. It is part of the documentation and of builds with the `testkit` feature.
+//! Start with the window example in [`run`]. Enable `testkit` for the `examples` lessons and
+//! `testkit::Stage`. A blind stage drives the frame callback without a graphics device. An
+//! offscreen stage uses the platform renderer for pixel assertions.
 //!
-//! # Privacy boundary
+//! # Public API boundary
 //!
-//! [`Scene`], [`Sprite`] and [`Shape`] are plain data, but their packed form is not public.
-//! Neither are the graphics backends and the window code, so they can change without breaking a
-//! game:
+//! Use [`Scene`], [`Sprite`], and [`Shape`] to describe what to render. The backend traits,
+//! platform event loops, and packed command format are private implementation details:
 //!
 //! ```compile_fail,E0603
 //! use oxirea::gpu::Backend;
@@ -92,7 +93,8 @@ pub use touch::{Feel, Gesture, GestureKind, Touch};
 
 pub use glam::{vec2, Vec2};
 
-/// Compiles the program in the README.
+/// Compiles the quickstart and runs the headless guide when its feature is enabled.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
+#[cfg_attr(feature = "testkit", doc = include_str!("../docs/guides/test-a-frame.md"))]
 struct Readme;

@@ -1,6 +1,10 @@
-//! # B03 — Show that a button feels the finger
+//! # B03 — Show press and hold feedback
 //!
-//! **Goal:** press, hover and hold effects without any state of your own.
+//! **Goal:** derive a button's scale and hold indicator from tracked contact state.
+//!
+//! [`Touch::feel`](crate::Touch::feel) provides hover, press and hold values. Use `press` to
+//! scale the button and `hold` to fill its indicator. React to the `Hold` gesture separately:
+//! the feedback value describes appearance, while the gesture triggers the action.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -41,6 +45,9 @@
 //! assert!(filled[3] > 0.0 && filled[3] < 1.0 && filled[6] == 1.0);
 //! ```
 //!
-//! Zones follow their [`Group`](crate::Group), so what shrinks also shrinks for the finger.
+//! Zones inherit their [`Group`](crate::Group) transform, so the hit area shrinks with the
+//! button. `Touch::consume` clears handled gestures but retains active contacts and their
+//! feedback. Keep requesting frames while `Touch::moving` is true so a stationary contact
+//! can reach the hold threshold. The assertions check hold progress and the resulting action.
 //!
 //! **Next:** [`b04_fixed_step`](super::b04_fixed_step).

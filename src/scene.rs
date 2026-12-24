@@ -1,7 +1,7 @@
-//! Records sprites, shapes, text and touch zones.
+//! Records drawing commands and named hit areas independently of the window and renderer.
 //!
-//! A recording is plain data: no GPU handle, no window and no lifetime. Items go straight into
-//! the layout the GPU reads, so showing a scene copies memory instead of computing vertices.
+//! A scene owns its recording. References to atlas regions and targets do not keep the
+//! underlying graphics resources alive.
 
 use crate::atlas::TextureId;
 use crate::font::Font;
@@ -23,14 +23,14 @@ pub struct Corner {
 
 /// A recording of sprites, shapes, text and touch zones.
 ///
-/// Later items draw above earlier ones. Clear and record a scene every frame, or keep one that
-/// does not change and draw it again. Its memory is reused after [`Scene::clear`].
+/// Later items draw above earlier ones unless you change group order with [`Group::ordered`].
+/// Reuse a static scene across frames or call [`Scene::clear`] to rebuild it with the same buffers.
 ///
 /// `Z` names the zones. A game usually has one enum for everything touchable; a scene without
 /// zones is a plain `Scene`.
 ///
-/// Sprites, shapes and text that follow each other share a draw call as long as they use one
-/// atlas and one clip. A quad, triangle, stroke or effect in between starts another.
+/// Use [`crate::Touch::draw`] to register zones while drawing. [`crate::Canvas::draw`] draws
+/// only the visual commands.
 ///
 /// # Examples
 ///

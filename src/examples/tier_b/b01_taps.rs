@@ -1,6 +1,10 @@
 //! # B01 — Tap a button
 //!
-//! **Goal:** name a touchable area and react to it.
+//! **Goal:** associate named zones with rectangles and respond to taps.
+//!
+//! Each frame, update [`Touch`](crate::Touch), read pending taps and consume the handled input.
+//! Then record zones and show them with `Touch::draw`. Zones are hit areas, not visible buttons.
+//! The first test frame registers them before the test queues a tap.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -35,7 +39,9 @@
 //! assert_eq!(coins, 1);
 //! ```
 //!
-//! [`Touch::draw`](crate::Touch::draw) remembers where the zones were shown. A finger is matched
-//! to what the player saw when it went down, even if the page changes under it.
+//! [`Touch::draw`](crate::Touch::draw) records the zones in window points using the supplied
+//! camera. A contact keeps the zone it began on until release; changing the scene does not
+//! transfer it to another zone. The assertions check the coin count and the exit response
+//! without rendering pixels.
 //!
 //! **Next:** [`b02_drags`](super::b02_drags).

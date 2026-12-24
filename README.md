@@ -1,134 +1,185 @@
 # Oxirea
 
-[![CI](https://img.shields.io/github/actions/workflow/status/bnomei/oxirea/ci.yml?branch=main&label=CI)](https://github.com/bnomei/oxirea/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.1.0%20unreleased-orange)](CHANGELOG.md)
+[![CI](https://github.com/bnomei/oxirea/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bnomei/oxirea/actions/workflows/ci.yml)
+[![Documentation](https://img.shields.io/badge/docs-Oxirea-blue)](docs/README.md)
 [![MSRV](https://img.shields.io/badge/MSRV-1.87-blue)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Discord](https://flat.badgen.net/badge/discord/bnomei?color=7289da&icon=discord&label)](https://discordapp.com/users/bnomei)
+[![Buymecoffee](https://flat.badgen.net/badge/icon/donate?icon=buymeacoffee&color=FF813F&label)](https://www.buymeacoffee.com/bnomei)
 
-Oxirea opens a window, draws 2D scenes and tells a game what was touched. It uses Metal on iOS
-and macOS and OpenGL ES on Linux, and it stays out of rules, sound and storage.
+Oxirea is a Rust library for 2D games on iOS, macOS, and Linux. It runs the platform event loop,
+delivers input, and renders scenes with Metal on Apple platforms and OpenGL ES on Linux.
+You supply a frame callback that updates your game, draws the scene, and decides when to run again.
 
-**Status:** Oxirea 0.1 is pre-1.0 and not published. Minor `0.x` releases may make breaking
-public-API changes. CI runs the same pixel tests on Metal and OpenGL.
+**Status:** Oxirea 0.1.0 is [unreleased](CHANGELOG.md). Use a Git dependency until publication.
+Minor `0.x` releases may change the public API. [CI](.github/workflows/ci.yml) runs the same
+pixel tests on macOS and Linux and builds the examples for the iOS simulator.
 
-**iOS, macOS, Linux** · **one shader for every shape** · **no power while nothing changes** ·
-**tests without a window**
+**Recorded scenes** · **Touch and mouse gestures** · **Event-driven frames** · **Headless tests**
 
-## A whole game loop
+## When Oxirea fits
+
+Use Oxirea when you want to keep your simulation independent of the window and renderer. For
+example, a puzzle game can animate a move at the display refresh rate, wait for the next tap,
+and replay the same move in a test without opening a window.
+
+Your game owns entities, rules, layout, audio, networking, and persistence. You can use plain
+Rust structs, an ECS such as [Moirai](https://github.com/bnomei/moirai), or a signal graph such
+as [Wyrd](https://github.com/bnomei/wyrd). Neither library is a dependency. See
+[vision and scope](docs/concepts/vision-and-scope.md) for the integration boundaries.
+
+## Quickstart
+
+Use Rust 1.87 or later. The desktop example needs macOS 14 or later, or Linux with X11 or
+XWayland, EGL, and OpenGL ES 3. For iOS, see [Run the examples](#run-the-examples).
+
+### Add Oxirea to a new project
+
+The Cargo package is `oxirea-for-games`. The Rust library is `oxirea`, so you import it with
+`use oxirea::prelude::*;`. The `--rename` flag also keeps the dependency key short in `Cargo.toml`.
+
+You need Git access to the repository. If you use a Git credential helper, set
+`CARGO_NET_GIT_FETCH_WITH_CLI=true` so Cargo uses your Git configuration.
+
+```bash
+cargo new color-switch
+cd color-switch
+cargo add oxirea-for-games --rename oxirea --git https://github.com/bnomei/oxirea
+```
+
+### Draw a panel that responds to a tap
+
+Replace `src/main.rs` with this program. The panel and its touch zone use the same rectangle,
+so they stay aligned when you resize the window.
 
 ```rust,no_run
 use oxirea::prelude::*;
 
 fn main() -> Result<(), RunError> {
-    oxirea::run(Config::new("Hello", 400, 300), |_graphics| {
-        let (mut scene, mut touch) = (Scene::default(), Touch::default());
-        let mut size = 40.0;
+    oxirea::run(Config::new("Color switch", 400, 300), |_graphics| {
+        let mut scene = Scene::default();
+        let mut touch = Touch::default();
+        let mut on = false;
+
         Ok(move |frame: &mut Frame<'_>| {
             touch.update(frame.input, frame.time);
-            if touch.tapped("ball") {
-                size += 10.0;
+            if touch.tapped("switch") {
+                on = !on;
             }
             touch.consume();
 
-            let center = frame.screen.bounds().center();
+            let panel = Rect::centered(frame.screen.bounds().center(), (160.0, 80.0));
+            let color = if on { 0xF2B84B } else { 0x3D6FD9 };
             scene.clear();
-            scene.shape(center, Shape::circle(size, Color::hex(0xF2B84B)));
-            scene.zone("ball", Rect::centered(center, (size * 2.0, size * 2.0)));
+            scene.panel(panel, 12.0, Color::hex(color));
+            scene.zone("switch", panel);
 
-            let camera = frame.screen.camera();
-            touch.draw(&mut frame.graphics.window(Color::BLACK), &scene, camera);
+            let mut window = frame.graphics.window(Color::BLACK);
+            touch.draw(&mut window, &scene, frame.screen.camera());
             Flow::Wait
         })
     })
 }
 ```
 
-`Flow::Wait` rests until the next touch, key or window change. A game that moves returns
-`Flow::Continue`.
+Run `cargo run`. Click the blue panel to turn it gold. Click outside it and the color stays
+the same. Click the panel again to turn it blue.
 
-## The parts
+## How a frame works
 
-| Part | What it does |
-| --- | --- |
-| `Scene` | Records sprites, shapes, text and touch zones. Plain data, so an ECS system can fill it. |
-| `Group` | Moves, scales, fades, clips and sorts what is recorded inside it. |
-| `Graphics` | Loads atlases, effects and offscreen targets, and draws scenes through a `Camera`. |
-| `Touch` | Turns fingers and the mouse into press, tap, hold, drag, drop and cancel. |
-| `Input` | Keys, typed text, pointers and scrolling, in the order they arrived. |
-| `testkit::Stage` | Plays a game without a window, with scripted input and pictures to compare. |
+`run` calls your startup closure once on the main thread. Load assets there and return a frame
+closure that keeps your game state between calls.
 
-Shapes cover rectangles, rounded rectangles, circles, ellipses, rings, arcs, polygons, triangles,
-lines, strokes and blended quads. Borders, rings and curves stay one pixel sharp at any zoom.
+```text
+Input → Touch::update → game rules → Scene → Touch::draw → window
+             ↑                                    │
+             └──── zones for the next frame ───────┘
+```
+
+1. Read `Frame::input`. `Touch::update` matches new presses to the zones drawn last frame.
+2. Apply the gestures to your game state. Call `Touch::consume` after the simulation reads them.
+   If no [fixed step](src/examples/tier_b/b04_fixed_step.rs) runs this frame, leave them queued.
+3. Record sprites, shapes, text, and zones in a `Scene`. Use `Touch::draw` for interactive
+   scenes or `Canvas::draw` for visuals alone. Both use a `Camera` to map scene coordinates.
+4. Return a `Flow`. Use `Continue` for animation, `Wait` for idle screens, or `WaitFor` for
+   a deadline. A worker can request a frame through `Host::waker()`.
+
+## Learn through tiered examples
+
+The 13 lessons in `oxirea::examples` run as doctests. From an Oxirea checkout, run
+`cargo doc --no-deps --all-features --open` and open **examples** to follow the lessons in order.
+
+| Tier | Start here | What you build |
+| --- | --- | --- |
+| A | [First frame](src/examples/tier_a/a01_first_frame.rs) | A scene with shapes, atlas sprites, text, and a camera |
+| B | [Taps](src/examples/tier_b/b01_taps.rs) | Interactive zones with dragging, hold feedback, and fixed-step input |
+| C | [Frame scheduling](src/examples/tier_c/c01_resting.rs) | Ordered layers, a cached backdrop, and a sprite effect |
+| D | [Rain](src/examples/tier_d/d01_whole_game.rs) | A game and a test that catches a drop, loses, and restarts |
+
+### Run the examples
+
+From the repository root, run a program with a native window:
+
+```bash
+cargo run --locked --example hello      # Count taps on a button
+cargo run --locked --example settings   # Drag sliders and hold a button
+cargo run --locked --example shapes     # Compare shape and stroke rendering
+cargo run --locked --example pond       # Combine a cached backdrop with a water shader
+```
+
+Oxirea supports iOS 14 and later. On an Apple silicon Mac with Xcode and rustup, boot an iOS 16+
+simulator and run `scripts/run_ios_example.sh pond`. The [script](scripts/run_ios_example.sh)
+builds, installs, and launches the app. It includes `UILaunchScreen` in the app's `Info.plist`
+for full-screen layout.
+
+## Features
+
+Oxirea enables no optional features by default. To test a game that already depends on Oxirea,
+add the same source under `[dev-dependencies]` in `Cargo.toml`:
+
+```toml
+[dev-dependencies]
+oxirea = { package = "oxirea-for-games", git = "https://github.com/bnomei/oxirea", features = ["testkit"] }
+```
+
+`testkit` exposes the lessons and `testkit::Stage`. Use `Stage::blind` to test rules and input
+without a graphics device. Use `Stage::new` to render offscreen and check pixels with
+`Stage::picture`. See [Test a frame without a window](docs/guides/test-a-frame.md).
 
 ## Performance
 
-The same moving sprites in a 1280×720 window at 60 Hz, measured as the CPU time of the whole
-process per frame:
+In a 1280 × 720 window at 60 Hz, the moving-sprite workload used **1.37 ms of process CPU time
+per frame** for 10,000 sprites. This measures CPU use across the process, not GPU time or
+elapsed time between frames.
 
-| Sprites | Oxirea | Macroquad on Metal | Macroquad on OpenGL |
-| --- | --- | --- | --- |
+| Moving sprites | Oxirea (Metal) | Macroquad (Metal) | Macroquad (OpenGL) |
+| ---: | ---: | ---: | ---: |
 | 1,000 | 1.11 ms | 1.55 ms | 2.08 ms |
 | 10,000 | 1.37 ms | 4.08 ms | 4.17 ms |
 
-The program is 652 kB with Oxirea and 974 kB with Macroquad. From the benches in this repository:
-
-| Work | Median |
-| --- | --- |
-| Record 10,000 sprites | 27 µs |
-| Record 10,000 circles | 59 µs |
-| Draw 10,000 recorded sprites, CPU only | 11 µs |
-| The same in sorted groups | 139 µs |
-| Find a tap among 5,000 zones | 13 µs |
-| A menu frame in which nothing changed | 5 µs |
-
-All on an M4 MacBook Air with macOS 27.2, Rust 1.99 and Macroquad 0.4 on Miniquad 0.4.11.
-
-Three habits keep a game cheap:
-
-- Pack pictures into one atlas. Sprites, shapes and text that follow each other then share a draw
-  call, and `Group::ordered` sorts them without splitting it.
-- Draw static backdrops into a target. Record it every frame; it is painted only when it changed.
-- Return `Flow::Wait` from menus and turn-based screens.
-
-## What Oxirea leaves to the game
-
-Rules, sound, gamepads, storage, networking, layout and platform services such as StoreKit.
-`Host::native_view` returns the `NSView` or `UIView` for sheets and forms.
-[Moirai](https://github.com/bnomei/moirai) fits for entities and
-[Wyrd](https://github.com/bnomei/wyrd) for logic graphs, but Oxirea depends on neither.
-
-## Requirements
-
-- Rust 1.87 or later
-- macOS 14 or later, iOS 14 or later, or Linux with X11 or XWayland and OpenGL ES 3
-
-An iOS app needs `UILaunchScreen` in its `Info.plist` to fill the screen.
-
-## Learn by running
-
-```bash
-cargo run --release --example pond       # shaders, sprites painted at startup, a cached target
-cargo run --release --example shapes     # every shape
-cargo run --release --example settings   # sliders, a switch and a button to hold
-scripts/run_ios_example.sh pond          # the same in a booted iOS simulator
-```
-
-The [`examples` module](src/examples/mod.rs) holds thirteen short lessons that run as doctests,
-from a first frame to a whole small game that a test plays.
-
-- [Vision and scope](docs/concepts/vision-and-scope.md): what belongs in Oxirea, what stays in the
-  game, and how an ECS or a signal graph connects.
-- [Performance model](docs/concepts/performance-model.md): what a frame costs, what splits a draw
-  call, and how to measure.
+These results come from an M4 MacBook Air running macOS 27.2, Rust 1.99, and Macroquad 0.4
+with Miniquad 0.4.11. The [performance model](docs/concepts/performance-model.md) separates
+this comparison from the repository benchmarks and explains batching and redraw costs.
 
 ## Development
 
+Run these checks from the repository root. Pixel tests need a graphics backend such as Mesa on
+Linux. The native window tests run separately and need [additional setup](docs/README.md#native-window-tests).
+
 ```bash
-cargo test --all-features                # pixel tests need a GPU or Mesa
-cargo test --all-features --test host    # windows and input, on an X server of its own
-cargo bench --all-features --bench scene # also canvas, touch, image and frame
+cargo test --all-features --locked
+cargo build --examples --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
 ```
+
+## Reference and next steps
+
+- [Documentation index](docs/README.md): find a lesson, API contract, or test command.
+- [Crate overview](src/lib.rs): check coordinate systems and public exports.
+- [Changelog](CHANGELOG.md): review API changes before updating your dependency.
 
 ## License
 
-MIT. The test font in `assets` is Cantarell under the
+Oxirea uses the [MIT license](LICENSE). The bundled Cantarell font uses the
 [SIL Open Font License](assets/Cantarell-OFL.txt).

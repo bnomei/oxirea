@@ -1,6 +1,10 @@
 //! # D01 — Build a whole game and play it in a test
 //!
-//! **Goal:** keep rules, drawing and input apart, so a test can play what a player plays.
+//! **Goal:** separate game state, scene recording and input so a test can exercise player actions.
+//!
+//! Keep the falling-drop rules in `Rain`. Translate gestures into state changes in the frame
+//! closure, then record the current state with `draw`. Fit the world into the screen's safe
+//! area and convert pointer positions from window points to world coordinates.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -94,8 +98,14 @@
 //! assert_eq!((rain.caught, rain.over), (0, false));
 //! ```
 //!
-//! `Rain` could as well be an ECS world or a signal graph: whatever holds the rules is read by
-//! `draw` and changed by gestures. Oxirea never sees it.
+//! The test uses a blind stage at twice the world's size. It catches one drop, lets the next
+//! drop end the game, checks `Flow::Wait` and taps the restart zone. This verifies input and
+//! rules, not rendered pixels or host scheduling. While play continues, the example advances
+//! rules with the frame delta. Use the [fixed-step pattern](crate::examples::tier_b::b04_fixed_step)
+//! if your simulation needs a separate clock.
 //!
-//! You have finished the path. The [crate documentation](crate) names the parts, and the
-//! examples in the repository open real windows.
+//! `Rain` can be replaced by an ECS world or another state model. Your application owns it;
+//! Oxirea receives the recorded scenes and input zones, not the rules themselves.
+//!
+//! You have completed the lesson path. Use the [crate documentation](crate) for the API
+//! overview, or the repository's top-level `examples/` programs to run windowed applications.

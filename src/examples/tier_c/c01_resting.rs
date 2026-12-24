@@ -1,6 +1,10 @@
-//! # C01 — Let the game rest
+//! # C01 — Schedule frames and skip unchanged rendering
 //!
-//! **Goal:** use no power while nothing changes.
+//! **Goal:** request periodic updates without repainting an unchanged scene.
+//!
+//! Return `Flow::WaitFor` to ask the windowed host to wait for input or a timeout. This clock
+//! requests a one-second timeout, but its scene changes only with the minute count.
+//! The stage advances time explicitly; it does not wait for the returned timeout.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -29,8 +33,10 @@
 //! # }
 //! ```
 //!
-//! [`Flow::Wait`](crate::Flow::Wait) rests until there is input. A
-//! [`Waker`](crate::Waker) ends the rest from another thread, for example when the network has
-//! news. Even a game that keeps running only pays for frames that look different.
+//! [`Flow::Wait`](crate::Flow::Wait) waits for input, a window change or a
+//! [`Waker`](crate::Waker). A worker thread can use a waker to request a frame, then pass its
+//! result through an application-owned channel. Waiting avoids running the frame closure
+//! continuously. Independently, the renderer skips unchanged output, as the `painted`
+//! assertions demonstrate; the closure still runs when a frame is requested.
 //!
 //! **Next:** [`c02_order`](super::c02_order).

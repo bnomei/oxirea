@@ -1,7 +1,7 @@
-//! Follows fingers and the mouse from press to release over the zones a scene showed.
+//! Matches pointer events to the hit areas registered by the previous frame's draws.
 //!
-//! A press belongs to the zone that was on screen when the finger came down, and stays with it
-//! until the finger lifts. The page may change in between without another zone stealing the tap.
+//! Each contact retains its original zone and bounds until release or cancellation. The zone
+//! under the pointer can change independently, for example when dragging between inventory slots.
 
 use crate::{
     Camera, Canvas, Event, Input, Key, MouseButton, PointerId, PointerPhase, Rect, Scene, Time,
@@ -133,7 +133,10 @@ impl<Z> Default for Touch<Z> {
 }
 
 impl<Z: Copy + PartialEq> Touch<Z> {
-    /// Draws `scene` on the window and makes its zones touchable. What is drawn last is on top.
+    /// Draws `scene` and registers its zones for the next [`Touch::update`].
+    ///
+    /// The camera maps zone bounds to window points and clips them to its viewport. Multiple
+    /// calls between updates accumulate zones; the last matching zone wins a new press.
     pub fn draw(&mut self, window: &mut Canvas<'_>, scene: &Scene<Z>, camera: Camera) {
         if std::mem::take(&mut self.read) {
             self.shown.clear();
@@ -159,8 +162,11 @@ impl<Z: Copy + PartialEq> Touch<Z> {
         window.draw(scene, camera);
     }
 
-    /// Matches this frame's events against what [`Touch::draw`] last showed. Without a drawing
-    /// since the previous update there is nothing to touch.
+    /// Processes one frame of events and advances hold detection using [`Time::elapsed`].
+    ///
+    /// Without a [`Touch::draw`] since the last update, new presses cannot hit a zone.
+    /// Existing contacts still receive events. Pending gestures survive updates until
+    /// [`Touch::consume`].
     pub fn update(&mut self, input: &Input, time: Time) {
         if std::mem::replace(&mut self.read, true) {
             self.shown.clear();
@@ -302,8 +308,8 @@ impl<Z: Copy + PartialEq> Touch<Z> {
         self.touched.contains(&zone)
     }
 
-    /// Whether a finger went down on `zone` before the last [`Touch::consume`] and still rests
-    /// there.
+    /// Whether a contact on `zone` survived a [`Touch::consume`] without dragging or straying.
+    /// This does not require the half-second delay of [`GestureKind::Hold`].
     pub fn holding(&self, zone: Z) -> bool {
         self.contacts
             .iter()
@@ -347,8 +353,10 @@ impl<Z: Copy + PartialEq> Touch<Z> {
         self.stirred || !self.contacts.is_empty()
     }
 
-    /// Forgets gestures and keys the game has reacted to. Fingers that are still down stay
-    /// known.
+    /// Clears pending gestures and key presses while retaining active contacts.
+    ///
+    /// Call this after a simulation step reads input. If no step runs, skip this call so a
+    /// press and release between steps remain observable.
     pub fn consume(&mut self) {
         self.gestures.clear();
         self.keys.clear();

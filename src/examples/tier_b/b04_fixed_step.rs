@@ -1,6 +1,10 @@
-//! # B04 — Feed a game that has its own clock
+//! # B04 — Handle input in a fixed simulation step
 //!
-//! **Goal:** run rules thirty times a second and never lose a tap in between.
+//! **Goal:** retain input between rendered frames until a 30 Hz simulation step handles it.
+//!
+//! Update `Touch` every frame, but call `Touch::consume` inside the simulation loop after
+//! reading input. Pending gestures and key presses remain available when no step runs.
+//! Consuming them after the first step prevents a second catch-up step from reusing them.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -32,7 +36,10 @@
 //! assert_eq!(jumps, 1);
 //! ```
 //!
-//! The same place feeds an ECS schedule or a signal graph: read [`Touch`](crate::Touch) where
-//! the step begins, and consume it there.
+//! The test queues one tap and advances at 120 frames per second. Its assertion checks that
+//! the tap causes one jump across multiple simulation steps. `Touch::tapped` is a boolean
+//! query, so this pattern does not count multiple taps accumulated before the same step.
+//! Read `Touch::gestures` if each individual gesture matters. The same consume boundary can
+//! feed an ECS schedule or another application-owned simulation.
 //!
 //! **Next:** [`c01_resting`](crate::examples::tier_c::c01_resting).

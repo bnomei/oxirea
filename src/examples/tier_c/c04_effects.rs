@@ -1,6 +1,11 @@
-//! # C04 — Write an effect
+//! # C04 — Apply a sprite shader effect
 //!
-//! **Goal:** change how a sprite is painted with a few lines of shader code.
+//! **Goal:** compile a sprite effect and control a white flash with per-sprite parameters.
+//!
+//! Define `vec4 effect(vec2 uv)` and sample the sprite with `picture(uv)`. Pass four parameters
+//! through `Sprite::with_effect`; here `params.x` controls the blend from the sampled color to
+//! white while preserving alpha. The assertions compare the original and affected sprites
+//! and check the error returned for an invalid shader.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -37,7 +42,8 @@
 //! # }
 //! ```
 //!
-//! The same source runs with Metal and OpenGL.
-//! [`Graphics::load_effect`](crate::Graphics::load_effect) lists what it may use.
+//! Effects use the GLSL subset supported by both Metal and OpenGL, not arbitrary shader code.
+//! Colors use premultiplied alpha. See [`Graphics::load_effect`](crate::Graphics::load_effect)
+//! for the available inputs, source restrictions and compiler error behavior.
 //!
 //! **Next:** [`d01_whole_game`](crate::examples::tier_d::d01_whole_game).

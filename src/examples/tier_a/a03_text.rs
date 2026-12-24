@@ -1,6 +1,11 @@
 //! # A03 — Measure and wrap text
 //!
-//! **Goal:** break a sentence into lines and center each of them.
+//! **Goal:** wrap a sentence to a width and center each line using its measured advance.
+//!
+//! This example loads the repository's bundled font; use your own font path in an application.
+//! [`Font::wrap`](crate::Font::wrap) breaks at whitespace and preserves explicit line breaks.
+//! A word wider than the requested width stays whole and can overflow. The assertions below
+//! check this sentence, not a width guarantee for every possible input.
 //!
 //! ```
 //! use oxirea::prelude::*;
@@ -26,7 +31,9 @@
 //! # }
 //! ```
 //!
-//! Positions name the left end of the baseline. Letters are rasterized for the pixels they
-//! cover, so text stays sharp at every scale of the screen and the camera.
+//! Text positions specify the left end of the baseline. Use `Font::line_height` to space
+//! baselines and `Font::measure` to obtain the advance width, rather than the ink bounds.
+//! This lesson records text but does not render it. When drawn, glyphs are rasterized for the
+//! display scale; glyphs taller than the rasterization limit are scaled from cached bitmaps.
 //!
 //! **Next:** [`a04_cameras`](super::a04_cameras).

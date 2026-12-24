@@ -1,4 +1,4 @@
-//! Owns loaded pictures and turns finished scenes into the least GPU work that shows them.
+//! Manages graphics resources and batches scene commands for the window and offscreen targets.
 //!
 //! Scenes drawn during a frame are copied into one recording per attachment. When the frame
 //! ends, an attachment whose recording equals what it already shows is left alone: a resting
@@ -15,14 +15,15 @@ use crate::{Atlas, AtlasBuilder, Camera, Color, Effect, Image, Rect, Region, Sce
 use glam::Vec2;
 use std::fmt;
 
-/// Loads pictures and draws scenes.
+/// Owns the atlases, render targets, and effects for one game or test stage.
 ///
-/// A game receives it twice: once at the start, to load art, and in every
-/// [`Frame`](crate::Frame), to draw. Atlases, effects and targets are named by small copyable
-/// values that stay valid until they are freed. A name whose picture is gone draws nothing.
+/// Load resources during startup or through [`Frame::graphics`](crate::Frame::graphics).
+/// Copying a handle does not extend a resource's lifetime. Regions from an unloaded atlas
+/// or a destroyed target no longer draw.
 ///
-/// Drawing records. The GPU work happens after the frame, and only for the window and those
-/// targets whose recording differs from what they already show.
+/// [`Canvas::draw`] records commands. At frame end, the renderer processes targets before
+/// the window and skips valid surfaces with matching recordings. Capturing pixels can force
+/// pending work to complete earlier.
 pub struct Graphics {
     backend: Box<dyn Backend>,
     textures: Vec<Texture>,
@@ -267,8 +268,10 @@ impl Graphics {
         })
     }
 
-    /// Gives `target` this size in pixels. Does nothing when it already has it; otherwise it
-    /// starts out transparent again and regions taken from it before draw nothing.
+    /// Resizes a target in pixels, leaving it unchanged if both dimensions already match.
+    ///
+    /// A size change replaces the target with a transparent one. Copies of the previous handle
+    /// become invalid. Call [`Target::region`] again and update sprites that used the old region.
     ///
     /// # Errors
     ///
@@ -296,10 +299,10 @@ impl Graphics {
         self.free(target.id);
     }
 
-    /// The window, painted over with `clear`. Positions are points.
+    /// Starts a window recording with a clear color and coordinates in points.
     ///
-    /// A frame that never asks for the window leaves the last picture in place. Asking again
-    /// starts over.
+    /// Draw multiple scenes on the returned canvas to layer them. Calling this method again
+    /// discards earlier window commands for this frame. Skipping it preserves the previous image.
     pub fn window(&mut self, clear: Color) -> Canvas<'_> {
         let surface = &mut self.window;
         surface.next.restart(self.size, clear.premultiplied());
@@ -312,10 +315,10 @@ impl Graphics {
         }
     }
 
-    /// An offscreen picture, painted over with `clear`. Positions are pixels.
+    /// Starts an offscreen recording with a clear color and coordinates in pixels.
     ///
-    /// Targets are painted before the window, in the order they were first asked for, so one
-    /// target can show another. A target never shows itself.
+    /// The renderer processes targets in first-request order before the window. Request a
+    /// target before any other target that samples it. A target cannot sample itself.
     ///
     /// Record a target every frame it is shown. It is only painted again when the recording,
     /// the clear color or a picture used in it changed.

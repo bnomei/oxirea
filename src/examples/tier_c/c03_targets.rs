@@ -1,6 +1,10 @@
-//! # C03 — Paint a backdrop once
+//! # C03 — Cache a backdrop in a render target
 //!
-//! **Goal:** keep an expensive picture in a target and show it as a sprite.
+//! **Goal:** record a backdrop into an offscreen target and display its region as a sprite.
+//!
+//! Create a [`Target`](crate::Target) with a size in pixels. Record the hills into its canvas
+//! before drawing the window scene that samples `Target::region`. The assertion checks that
+//! the displayed target contains the hills rather than only its black clear color.
 //!
 //! ```
 //! use oxirea::{prelude::*, testkit::Stage};
@@ -28,7 +32,10 @@
 //! # }
 //! ```
 //!
-//! Draw the target in every frame that shows it. The GPU paints it again only when the
-//! recording changed, so there is no flag to forget.
+//! Record the target in every frame that displays it. The renderer repaints it only when
+//! its recording, clear color or a sampled picture changes. This example draws one frame;
+//! submitting the same target contents in later frames lets the renderer reuse the cached
+//! result without an application-managed dirty flag. Target canvas coordinates are pixels,
+//! unlike the window canvas coordinates, which are points.
 //!
 //! **Next:** [`c04_effects`](super::c04_effects).
