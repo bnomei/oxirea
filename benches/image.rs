@@ -36,6 +36,33 @@ fn mixed_colors(bencher: Bencher) {
     });
 }
 
+/// A picture without transparency, as most backgrounds are stored.
+#[divan::bench]
+fn opaque_png(bencher: Bencher) {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, EDGE, EDGE);
+    encoder.set_color(png::ColorType::Rgb);
+    let texels = (0..EDGE * EDGE).flat_map(|i| [i % EDGE, i / EDGE, i % 7].map(|v| v as u8));
+    let texels: Vec<u8> = texels.collect();
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&texels).unwrap();
+    writer.finish().unwrap();
+    bencher
+        .counter(pixels())
+        .bench_local(|| Image::from_png(black_box(&bytes)).unwrap());
+}
+
+#[divan::bench]
+fn transparent_png(bencher: Bencher) {
+    let image = Image::painted(EDGE, EDGE, |at| {
+        Color::rgba(at.x as u8, at.y as u8, 7, (at.x + at.y) as u8)
+    });
+    let bytes = image.unwrap().to_png().unwrap();
+    bencher
+        .counter(pixels())
+        .bench_local(|| Image::from_png(black_box(&bytes)).unwrap());
+}
+
 #[divan::bench]
 fn parsed_font(bencher: Bencher) {
     let bytes = include_bytes!("../assets/Cantarell-Regular.ttf");
