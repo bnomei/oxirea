@@ -628,35 +628,6 @@ impl Lens {
         };
         Some([left, top, right - left, bottom - top])
     }
-
-    /// The corners of a clip rectangle in scene units, widened by the soft edge of a shape.
-    fn window(&self, [x, y, width, height]: [u32; 4]) -> [Vec2; 2] {
-        let unit = |x: u32, y: u32| (Vec2::new(x as f32, y as f32) - self.offset) / self.zoom;
-        let edge = 2.0 / (self.zoom.x * self.zoom.y).sqrt();
-        [unit(x, y) - edge, unit(x + width, y + height) + edge]
-    }
-}
-
-/// Whether any part of `item` may lie within a window, whatever its angle.
-#[inline]
-fn shows([from, to]: [Vec2; 2], item: &Instance) -> bool {
-    let (center, half) = (Vec2::from(item.center), Vec2::from(item.half).abs());
-    let reach = half.x + half.y;
-    (center + reach).cmpge(from).all() && (center - reach).cmple(to).all()
-}
-
-/// Items that are painted or left out together. Telling every item apart would cost more than
-/// painting a few hidden ones.
-const BLOCK: usize = 64;
-
-/// Copies the blocks of `items` that show something within a window.
-#[inline]
-fn copy_visible(items: &[Instance], window: [Vec2; 2], onto: &mut Vec<Instance>) {
-    for block in items.chunks(BLOCK) {
-        if block.iter().any(|item| shows(window, item)) {
-            onto.extend_from_slice(block);
-        }
-    }
 }
 
 /// Rounds two corners to pixels within `edges`. `None` when nothing is left.
@@ -680,20 +651,20 @@ impl Graphics {
         &mut self,
         tape: &'t Tape,
         run: &'t Run,
-        last: Option<(&'t Run, [Vec2; 2])>,
+        last: Option<&'t Run>,
         lens: &Lens,
         onto: Attachment,
         recording: &mut Recording,
-    ) -> Option<(&'t Run, [Vec2; 2])> {
+    ) -> Option<&'t Run> {
         let (first, count) = (run.first as usize, run.count as usize);
         // Neighbors in a sorted scene mostly differ in their order alone.
-        if let (Some((last, window)), Some(batch)) = (last, recording.batches.last_mut()) {
+        if let (Some(last), Some(batch)) = (last, recording.batches.last_mut()) {
             let fits = run.texture.is_none() || run.texture == last.texture;
             if run.kind == last.kind && fits && run.clip == last.clip {
                 let items = &tape.instances[first..first + count];
-                copy_visible(items, window, &mut recording.instances);
-                batch.count = recording.instances.len() as u32 - batch.first;
-                return Some((last, window));
+                recording.instances.extend_from_slice(items);
+                batch.count += run.count;
+                return Some(last);
             }
         }
         let scissor = lens.scissor(run.clip)?;
@@ -718,25 +689,20 @@ impl Graphics {
             count: run.count,
             params: 0,
         };
-        let window = lens.window(scissor);
         match run.kind {
-            RunKind::Instances => {
-                let items = &tape.instances[first..first + count];
-                copy_visible(items, window, &mut recording.instances);
-                batch.count = recording.instances.len() as u32 - batch.first;
-            }
+            RunKind::Instances => recording
+                .instances
+                .extend_from_slice(&tape.instances[first..first + count]),
             RunKind::Effect(effect) => {
                 batch.kind = Kind::Effect(effect.0);
                 batch.params = recording.params.len() as u32;
-                let items = &tape.instances[first..first + count];
-                let params = &tape.params[run.params as usize..][..count];
-                for (items, params) in items.chunks(BLOCK).zip(params.chunks(BLOCK)) {
-                    if items.iter().any(|item| shows(window, item)) {
-                        recording.instances.extend_from_slice(items);
-                        recording.params.extend_from_slice(params);
-                    }
-                }
-                batch.count = recording.instances.len() as u32 - batch.first;
+                let params = run.params as usize;
+                recording
+                    .instances
+                    .extend_from_slice(&tape.instances[first..first + count]);
+                recording
+                    .params
+                    .extend_from_slice(&tape.params[params..params + count]);
             }
             RunKind::Text => {
                 self.set_type(tape, &tape.instances[first..first + count], lens, recording);
@@ -753,7 +719,7 @@ impl Graphics {
         if batch.count > 0 {
             add_batch(&mut recording.batches, batch);
         }
-        (run.kind == RunKind::Instances && batch.count > 0).then_some((run, window))
+        (run.kind == RunKind::Instances).then_some(run)
     }
 
     /// Draws the shapes of a run whose picture is gone.
