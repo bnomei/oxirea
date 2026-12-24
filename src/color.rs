@@ -44,14 +44,15 @@ impl Color {
     /// Creates a color from unit channels, clamping each to `0.0..=1.0`.
     #[inline]
     pub fn from_unit(r: f32, g: f32, b: f32, a: f32) -> Self {
-        Self::rgba(byte(r), byte(g), byte(b), byte(a))
+        let [r, g, b, a] = [r, g, b, a].map(|unit| nearest(unit * 255.0));
+        Self::rgba(r, g, b, a)
     }
 
     /// Returns this color with its alpha multiplied by `opacity`, clamped to `0.0..=1.0`.
     #[inline]
     pub fn faded(self, opacity: f32) -> Self {
         Self {
-            a: byte(f32::from(self.a) / 255.0 * opacity),
+            a: nearest(f32::from(self.a) * opacity),
             ..self
         }
     }
@@ -59,11 +60,11 @@ impl Color {
     /// Blends each channel towards `other`. An `amount` of zero returns `self`.
     #[inline]
     pub fn mix(self, other: Self, amount: f32) -> Self {
-        let amount = amount.clamp(0.0, 1.0);
+        // Whole numbers from here on: turning one float into an integer is cheaper than four.
+        let amount = (amount.clamp(0.0, 1.0) * 65536.0) as i32;
         let channel = |from: u8, to: u8| {
-            let (from, to) = (f32::from(from), f32::from(to));
-            // Adding a half and cutting off rounds without a library call on any processor.
-            (from + (to - from) * amount + 0.5) as u8
+            let (from, to) = (i32::from(from), i32::from(to));
+            (from + (((to - from) * amount + 0x8000) >> 16)) as u8
         };
         Self {
             r: channel(self.r, other.r),
@@ -86,9 +87,11 @@ impl Color {
     }
 }
 
+/// Rounds without a library call on any processor. The cast keeps the result in range and turns
+/// NaN into zero.
 #[inline]
-fn byte(unit: f32) -> u8 {
-    (unit.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+fn nearest(channel: f32) -> u8 {
+    (channel + 0.5) as u8
 }
 
 #[cfg(test)]
@@ -120,5 +123,23 @@ mod tests {
         assert_eq!(from.mix(to, 0.0), from);
         assert_eq!(from.mix(to, 1.0), to);
         assert_eq!(from.mix(to, 0.25), Color::rgba(60, 150, 30, 90));
+        assert_eq!([from.mix(to, -9.0), from.mix(to, 9.0)], [from, to]);
+        assert_eq!(from.mix(to, f32::NAN), from);
+    }
+
+    #[test]
+    fn mix_rounds_to_the_nearest_step() {
+        for (from, to) in [(0u8, 255u8), (255, 0), (3, 250), (90, 91), (7, 7)] {
+            for step in 0..=1000 {
+                let amount = step as f32 / 1000.0;
+                let mixed = Color::rgb(from, 0, 0).mix(Color::rgb(to, 0, 0), amount).r;
+                let exact = f64::from(from) + (f64::from(to) - f64::from(from)) * f64::from(amount);
+                let off = (f64::from(mixed) - exact).abs();
+                assert!(
+                    off < 0.504,
+                    "{from} to {to} at {amount}: {mixed}, not {exact}"
+                );
+            }
+        }
     }
 }
