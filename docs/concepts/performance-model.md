@@ -62,6 +62,8 @@ Mesa's software renderer is the exception. There 9,000 hidden tiles double the t
   starts over when it is full. Animating the size of text fills it quickly, because each pixel
   size is rasterized for itself. Scale a target instead.
 - The window's recording exists twice, once as shown and once as it is being recorded.
+- Recording is compiled into the game for speed, so each place that records a sprite or a shape
+  adds about half a kilobyte of code. A loop or a helper function adds it once.
 
 ## Measure the right thing
 
