@@ -37,8 +37,32 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1-mesa-dri libgles2
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - run: cargo clippy --test host --all-features --locked -- -D warnings
       - run: cargo test --all-features --locked
       - run: cargo bench --all-features --locked --no-run
+
+  coverage:
+    name: Coverage (every line on Linux) and X11 host
+    needs: [fmt]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      # An X server in memory with a touchscreen, and an input method for the host test.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1-mesa-dri libgles2 libxi6 libxrandr2 libxtst6 \
+            locales uim-xim xauth xserver-xorg-core xserver-xorg-video-dummy
+          sudo localedef -i en_US -f UTF-8 en_US.UTF-8
+      - run: cargo llvm-cov --all-features --locked --no-report
+      - run: cargo llvm-cov --all-features --locked --no-report --test host
+      - run: bash scripts/check-coverage-source-lines.sh src '(^|/)src/examples/'
 
   apple:
     name: macOS and iOS (Metal)

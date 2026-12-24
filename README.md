@@ -124,6 +124,7 @@ from a first frame to a whole small game that a test plays.
 
 ```bash
 cargo test --all-features                # pixel tests need a GPU or Mesa
+cargo test --all-features --test host    # windows and input, on an X server of its own
 cargo bench --all-features --bench scene # also canvas, touch, image and frame
 ```
 
