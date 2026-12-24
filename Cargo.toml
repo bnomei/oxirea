@@ -1,6 +1,6 @@
 [package]
 name = "oxirea-for-games"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.87"
 description = "A small 2D window, input and rendering host for games on iOS, macOS and Linux"

@@ -3,6 +3,14 @@
 All notable public API changes to Oxirea are documented here. The crate follows
 [Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html).
 
+## 0.1.1 — 2026-12-24
+
+### Fixed
+
+- On iOS, connecting a noninteractive display can no longer take the game view or interrupt
+  gameplay. Only the owning application scene forwards lifecycle events. When it disconnects,
+  a new application scene can resume the same game without restarting it.
+
 ## 0.1.0 — 2026-12-24
 
 First release of `oxirea-for-games`. Import the library as `oxirea`.

@@ -13,7 +13,7 @@ Oxirea is a Rust library for 2D games on iOS, macOS, and Linux. It runs the plat
 delivers input, and renders scenes with Metal on Apple platforms and OpenGL ES on Linux.
 You supply a frame callback that updates your game, draws the scene, and decides when to run again.
 
-**Status:** Oxirea 0.1.0 is the [first release](CHANGELOG.md).
+**Latest release:** [Oxirea 0.1.1](CHANGELOG.md) fixes iOS scene handling for external displays.
 Minor `0.x` releases may change the public API. [CI](.github/workflows/ci.yml) runs the same
 pixel tests on macOS and Linux and builds the examples for the iOS simulator.
 
