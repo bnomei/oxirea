@@ -42,7 +42,8 @@ pub struct Graphics {
     queue: Vec<TextureSlot>,
     /// Whether the system had no surface for the window in this frame.
     missed: bool,
-    sorted: Sorted,
+    /// Order and position of each run, packed so that sorting compares plain numbers.
+    sorted: Vec<u64>,
 }
 
 /// One slot. Without an id it is free.
@@ -178,7 +179,7 @@ impl Graphics {
             scale: 1.0,
             queue: Vec::new(),
             missed: false,
-            sorted: Sorted::default(),
+            sorted: Vec::new(),
         }
     }
 
@@ -567,8 +568,13 @@ impl Canvas<'_> {
             let mut order = std::mem::take(&mut graphics.sorted);
             let mut last = None;
             if tape.unsorted {
-                order.sort(&tape.runs);
-                for &key in &order.keys {
+                order.clear();
+                order.extend((0..).zip(&tape.runs).map(|(place, run)| {
+                    // Flipping the sign bit makes negative orders the smallest.
+                    u64::from(run.order as u32 ^ 1 << 31) << 32 | place
+                }));
+                order.sort_unstable();
+                for &key in &order {
                     let run = &tape.runs[key as u32 as usize];
                     last = graphics.copy(tape, run, last, &lens, onto, &mut recording);
                 }
@@ -580,49 +586,6 @@ impl Canvas<'_> {
             graphics.sorted = order;
         }
         graphics.surface(onto).next = recording;
-    }
-}
-
-/// Puts the runs of a scene into the order they are painted in.
-#[derive(Default)]
-struct Sorted {
-    /// The order of each run above its position, so that both move as one number.
-    keys: Vec<u64>,
-    spare: Vec<u64>,
-}
-
-impl Sorted {
-    /// Sorts byte by byte. Orders are mostly rows or layers, so one or two passes do.
-    fn sort(&mut self, runs: &[Run]) {
-        let low = runs.iter().map(|run| run.order).min().unwrap_or(0);
-        let mut used = 0;
-        self.keys.clear();
-        self.keys.extend((0..).zip(runs).map(|(place, run)| {
-            let order = run.order.abs_diff(low);
-            used |= order;
-            u64::from(order) << 32 | place
-        }));
-        self.spare.resize(runs.len(), 0);
-        for byte in 0..4 {
-            if used >> (8 * byte) & 255 == 0 {
-                continue;
-            }
-            let digit = |key: u64| usize::from((key >> (32 + 8 * byte)) as u8);
-            let mut starts = [0u32; 256];
-            for &key in &self.keys {
-                starts[digit(key)] += 1;
-            }
-            let mut start = 0;
-            for count in &mut starts {
-                start += std::mem::replace(count, start);
-            }
-            for &key in &self.keys {
-                let start = &mut starts[digit(key)];
-                self.spare[*start as usize] = key;
-                *start += 1;
-            }
-            std::mem::swap(&mut self.keys, &mut self.spare);
-        }
     }
 }
 
