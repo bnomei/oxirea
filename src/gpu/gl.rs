@@ -146,11 +146,8 @@ pub(crate) struct Gl {
     /// Bound while a batch shows no picture.
     nothing: glow::Texture,
     glyphs: glow::Texture,
-    /// Attributes that advance once per instance.
-    instance_layout: glow::VertexArray,
-    /// Attributes that advance once per corner, with the index buffer.
-    quad_layout: glow::VertexArray,
-    /// Quads that the index buffer has room for.
+    stream: glow::Buffer,
+    /// Quads that the bound index buffer has room for.
     indexed: u32,
     longest: u32,
     presents: bool,
@@ -167,22 +164,14 @@ impl Gl {
                 program(&gl, "built into Oxirea", &vertex, &fragment)
             };
             let (instances, quads) = (link(INSTANCE_VERTEX)?, link(QUAD_VERTEX)?);
+            let array = gl.create_vertex_array().map_err(BackendError)?;
+            gl.bind_vertex_array(Some(array));
             let stream = gl.create_buffer().map_err(BackendError)?;
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(stream));
-            let layout = |divisor| {
-                let layout = gl.create_vertex_array().map_err(BackendError)?;
-                gl.bind_vertex_array(Some(layout));
-                for attribute in 0..=4 {
-                    gl.enable_vertex_attrib_array(attribute);
-                }
-                for attribute in 0..=5 {
-                    gl.vertex_attrib_divisor(attribute, divisor);
-                }
-                Ok(layout)
-            };
-            let (instance_layout, quad_layout) = (layout(1)?, layout(0)?);
             let corners = gl.create_buffer().map_err(BackendError)?;
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(corners));
+            for unused in 0..=4 {
+                gl.enable_vertex_attrib_array(unused);
+            }
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
@@ -201,8 +190,7 @@ impl Gl {
                 textures: Vec::new(),
                 nothing,
                 glyphs,
-                instance_layout,
-                quad_layout,
+                stream,
                 indexed: 0,
                 longest,
                 presents: false,
@@ -285,11 +273,8 @@ impl Gl {
         }
     }
 
-    /// Points the quad layout at `count` quads that begin at byte `start` of the stream, and
-    /// makes sure the index buffer reaches all of them.
-    fn lay_out_quads(&mut self, start: usize, count: u32) {
-        unsafe { self.gl.bind_vertex_array(Some(self.quad_layout)) };
-        self.point(size_of::<Vertex>(), start);
+    /// Makes sure `count` quads can be drawn with the shared index buffer.
+    fn index_quads(&mut self, count: u32) {
         if count <= self.indexed {
             return;
         }
@@ -304,51 +289,41 @@ impl Gl {
         }
     }
 
-    /// Points the bound layout at items of `stride` bytes. Both kinds begin with four floats
-    /// and four shorts and end with color and paint.
-    fn point(&self, stride: usize, start: usize) {
-        let (gl, stride, start) = (&self.gl, stride as i32, start as i32);
-        let tail = start + stride - 8;
+    fn draw(&self, batch: &Batch, canvas: [f32; 4], params: usize, vertices: usize) {
+        let gl = &self.gl;
+        let program = match batch.kind {
+            Kind::Instances => &self.instances,
+            Kind::Effect(effect) => &self.effects[effect as usize],
+            Kind::Quads => &self.quads,
+        };
+        let (stride, start, divisor) = match batch.kind {
+            Kind::Quads => (size_of::<Vertex>(), vertices, 0),
+            _ => (size_of::<Instance>(), 0, 1),
+        };
+        let first = batch.first as usize * if divisor == 0 { 4 } else { 1 };
+        let start = (start + first * stride) as i32;
+        let stride = stride as i32;
         unsafe {
+            gl.use_program(Some(program.id));
+            gl.uniform_4_f32_slice(program.view.as_ref(), &batch.view);
+            gl.uniform_4_f32_slice(program.canvas.as_ref(), &canvas);
+            // Both layouts begin with four floats and four shorts and end with color and paint.
             gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, stride, start);
             gl.vertex_attrib_pointer_i32(1, 4, glow::UNSIGNED_SHORT, stride, start + 16);
             gl.vertex_attrib_pointer_f32(2, 1, glow::FLOAT, false, stride, start + 24);
+            let tail = start + stride - 8;
             gl.vertex_attrib_pointer_f32(3, 4, glow::UNSIGNED_BYTE, true, stride, tail);
             gl.vertex_attrib_pointer_i32(4, 1, glow::UNSIGNED_INT, stride, tail + 4);
-        }
-    }
-
-    /// Draws a batch. `last` is the one before it on the same attachment, whose state still
-    /// applies.
-    fn draw(&self, batch: &Batch, last: Option<&Batch>, canvas: [f32; 4], params: usize) {
-        let gl = &self.gl;
-        let (program, layout) = match batch.kind {
-            Kind::Instances => (&self.instances, self.instance_layout),
-            Kind::Effect(effect) => (&self.effects[effect as usize], self.instance_layout),
-            Kind::Quads => (&self.quads, self.quad_layout),
-        };
-        let last = last.filter(|last| last.kind == batch.kind);
-        let (first, count) = (batch.first as usize, batch.count as i32);
-        unsafe {
-            if last.is_none() {
-                gl.use_program(Some(program.id));
-                gl.uniform_4_f32_slice(program.canvas.as_ref(), &canvas);
-                gl.bind_vertex_array(Some(layout));
+            for attribute in 0..=5 {
+                gl.vertex_attrib_divisor(attribute, divisor);
             }
-            if last.is_none_or(|last| last.view != batch.view) {
-                gl.uniform_4_f32_slice(program.view.as_ref(), &batch.view);
-            }
+            let count = batch.count as i32;
             match batch.kind {
                 Kind::Quads => {
-                    let start = (first * 6 * size_of::<u32>()) as i32;
-                    gl.draw_elements(glow::TRIANGLES, count * 6, glow::UNSIGNED_INT, start);
+                    gl.draw_elements(glow::TRIANGLES, count * 6, glow::UNSIGNED_INT, 0);
                 }
-                Kind::Instances => {
-                    self.point(size_of::<Instance>(), first * size_of::<Instance>());
-                    gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, count);
-                }
+                Kind::Instances => gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, count),
                 Kind::Effect(_) => {
-                    self.point(size_of::<Instance>(), first * size_of::<Instance>());
                     let start = (params + batch.params as usize * 16) as i32;
                     gl.enable_vertex_attrib_array(5);
                     gl.vertex_attrib_pointer_f32(5, 4, glow::FLOAT, false, 16, start);
@@ -474,6 +449,8 @@ impl Backend for Gl {
                 .as_ref()
                 .and_then(|texture| texture.framebuffer),
         };
+        let quads = recording.batches.iter().filter(|b| b.kind == Kind::Quads);
+        self.index_quads(quads.map(|batch| batch.count).max().unwrap_or(0));
         let parts = [
             bytes_of(&recording.instances),
             bytes_of(&recording.params),
@@ -494,6 +471,7 @@ impl Backend for Gl {
             gl.clear_color(r, g, b, a);
             gl.clear(glow::COLOR_BUFFER_BIT);
             gl.enable(glow::SCISSOR_TEST);
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.stream));
             let total: usize = parts.iter().map(|part| part.len()).sum();
             // A fresh allocation, so the driver need not wait for the last frame to finish.
             gl.buffer_data_size(glow::ARRAY_BUFFER, total as i32, glow::STREAM_DRAW);
@@ -507,8 +485,6 @@ impl Backend for Gl {
             gl.active_texture(glow::TEXTURE0 + PAGE_UNIT);
         }
         let (params, vertices) = (parts[0].len(), parts[0].len() + parts[1].len());
-        self.lay_out_quads(vertices, recording.vertices.len() as u32 / 4);
-        let mut last = None;
         for batch in &recording.batches {
             let page = batch
                 .texture
@@ -524,7 +500,7 @@ impl Backend for Gl {
                 self.gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(page));
                 self.gl.scissor(x, y, w, h);
             }
-            self.draw(batch, last.replace(batch), canvas, params);
+            self.draw(batch, canvas, params, vertices);
         }
         self.presents |= attachment == Attachment::Window;
         self.check("painting")?;
