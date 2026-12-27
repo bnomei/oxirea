@@ -639,8 +639,9 @@ impl Tape {
         self.start(kind, texture, first);
     }
 
+    // Keep one copy in debug builds so LLVM can attribute coverage across group callbacks.
     #[allow(clippy::inline_always)]
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn enter(&mut self, group: &Group) -> Outer {
         let outer = Outer {
             place: self.place,
