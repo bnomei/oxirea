@@ -70,17 +70,21 @@ impl Region {
     #[must_use]
     #[inline]
     pub fn cell(self, width: u16, height: u16, index: u16) -> Self {
-        let columns = self.area[2].checked_div(width).unwrap_or(0);
-        let place = index.checked_div(columns).and_then(|row| {
-            Some((
-                (index % columns).checked_mul(width)?,
-                row.checked_mul(height)?,
-            ))
-        });
-        match place {
-            Some((x, y)) => self.part(x, y, width, height),
-            None => self.part(0, 0, 0, 0),
-        }
+        let [left, top, w, h] = self.area;
+        let columns = w.checked_div(width).unwrap_or(0);
+        // Multiplying by the inverse divides exactly in 16 bits, and a loop over cells of one
+        // sheet works the inverse out once.
+        let inverse = u64::from(u32::MAX / u32::from(columns.max(1))) + 1;
+        let row = ((u64::from(index) * inverse) >> 32) as u32;
+        let bottom = (row + 1) * u32::from(height);
+        let area = if columns > 0 && bottom <= u32::from(h) {
+            let column = index - row as u16 * columns;
+            let (x, y) = (column * width, bottom as u16 - height);
+            [left + x, top + y, width, height]
+        } else {
+            [left, top, 0, 0]
+        };
+        Self { area, ..self }
     }
 
     #[inline]
