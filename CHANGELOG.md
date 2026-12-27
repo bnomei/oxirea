@@ -1,7 +1,19 @@
 # Changelog
 
-All notable public API changes to Oxirea are documented here. The crate follows
-[Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html).
+## 0.1.2 — 2026-12-27
+
+### Fixed
+
+- On macOS, the window stays transparent until Metal finishes the first frame, avoiding a
+  white flash at launch.
+
+### Performance
+
+- Reuse unchanged draws at the start of a canvas and skip offscreen blocks of sprites and
+  shapes when panning across a retained scene.
+- Reduce sorting and batching work for ordered groups, and upload only new glyphs when
+  adding text to an existing glyph page.
+- Reduce temporary allocations during PNG decoding and share compiled shader stages.
 
 ## 0.1.1 — 2026-12-24
 
