@@ -7,6 +7,7 @@ reuse. Choose what to keep based on the work you want to avoid.
 | --- | --- | --- |
 | A menu waits for input | Return `Flow::Wait` | The next event, window change, or wake request can trigger a frame |
 | The camera moves over a static map | Keep the `Scene` and draw it with a new `Camera` | Copy commands, prepare batches, and render the new view |
+| Actors move over a static map | Keep the map in a `Scene` of its own and draw it first | Prepare the actors' scene and render both |
 | Actors move over a detailed backdrop | Draw the backdrop into a `Target` and show its region as a sprite | Prepare and compare the target recording, then sample it in the window |
 | The simulation runs but nothing visible changes | Submit the same recording | Run the callback and compare recordings before skipping the repaint |
 
@@ -22,6 +23,10 @@ normal frame it processes targets in first-request order, then the window. It co
 recording with the last valid one, including the clear color and versions of sampled textures.
 It compares commands rather than reading pixels back from the GPU. A changed target can therefore
 trigger a window repaint even when the sprite that displays it has not moved.
+
+A scene that nobody changed, drawn again with the same camera, is neither copied nor compared,
+however large it is. That holds for the scenes at the start of a canvas: after the first one that
+differs, the rest are copied again. So draw what rests before what moves, each in its own scene.
 
 Request a [cached target](../../src/examples/tier_c/c03_targets.rs) before any target that samples
 it. Record its contents each frame you display it. The cache saves repeated rendering when the
@@ -48,7 +53,8 @@ items share a draw call.
 
 `Scene::clear` retains capacity. The [allocation test](../../tests/allocation.rs) checks a warmed
 workload with reusable buffers. Larger scenes, new glyphs, and new resources can still allocate.
-Keeping a large map in one scene also means copying commands for objects outside the viewport.
+Keeping a large map in one scene also means copying commands for objects outside the viewport
+whenever the camera moves.
 Compare that approach with recording visible tiles using the `wide_level` benchmark on your
 target hardware.
 

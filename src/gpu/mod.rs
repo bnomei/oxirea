@@ -16,6 +16,8 @@ pub(crate) mod gl;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) mod metal;
 
+use crate::scene::Edition;
+
 /// Shader functions both backends compile, in the part of GLSL that Metal shares.
 pub(crate) const SHARED_SHADER: &str = include_str!("shared.glsl");
 
@@ -135,6 +137,32 @@ pub(crate) struct Batch {
     pub params: u32,
 }
 
+/// All that decides what drawing a scene adds to a recording.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Source {
+    pub scene: Edition,
+    /// Scale and offset from scene units to pixels.
+    pub view: [f32; 4],
+    /// Edges of the viewport in pixels.
+    pub edges: [u32; 4],
+    /// Changes when a picture comes or goes.
+    pub textures: u32,
+    /// As in [`Recording::glyphs`].
+    pub glyphs: u32,
+}
+
+/// One scene drawn onto a recording, and how much the recording held afterwards.
+#[derive(Copy, Clone, Debug)]
+struct Draw {
+    source: Source,
+    instances: usize,
+    vertices: usize,
+    params: usize,
+    batches: usize,
+    /// The last batch, which the next scene may join.
+    last: Option<Batch>,
+}
+
 /// Everything painted onto one attachment. Equal recordings paint equal pixels.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Recording {
@@ -148,28 +176,68 @@ pub(crate) struct Recording {
     pub vertices: Vec<Vertex>,
     pub params: Vec<[f32; 4]>,
     pub batches: Vec<Batch>,
+    /// The scenes it consists of.
+    draws: Vec<Draw>,
+    /// How many of them were drawn again since the restart. The others are left over.
+    kept: usize,
 }
 
 impl Recording {
-    /// Forgets the recording but keeps its memory.
+    /// Starts over. What was recorded stays for scenes that are drawn again unchanged, until
+    /// [`cut`](Self::cut).
     pub(crate) fn restart(&mut self, size: [u32; 2], clear: [f32; 4]) {
-        (self.size, self.clear) = (size, clear);
-        self.instances.clear();
-        self.vertices.clear();
-        self.params.clear();
-        self.batches.clear();
+        (self.size, self.clear, self.kept) = (size, clear, 0);
     }
 
-    /// Whether both would paint the same pixels. Compares bytes, so a NaN equals itself and an
-    /// unchanged frame costs one pass over its memory.
+    /// Whether the next scene is already here from the last time, so nothing needs copying.
+    pub(crate) fn keep(&mut self, source: &Source) -> bool {
+        let next = self.draws.get(self.kept);
+        let same = next.is_some_and(|draw| draw.source == *source);
+        self.kept += usize::from(same);
+        same
+    }
+
+    /// Forgets what was left over but keeps its memory.
+    pub(crate) fn cut(&mut self) {
+        self.draws.truncate(self.kept);
+        let end = self.draws.last();
+        self.instances.truncate(end.map_or(0, |end| end.instances));
+        self.vertices.truncate(end.map_or(0, |end| end.vertices));
+        self.params.truncate(end.map_or(0, |end| end.params));
+        self.batches.truncate(end.map_or(0, |end| end.batches));
+        if let (Some(batch), Some(last)) = (self.batches.last_mut(), end.and_then(|end| end.last)) {
+            *batch = last;
+        }
+    }
+
+    /// Notes that what was added since [`cut`](Self::cut) came from `source`.
+    pub(crate) fn sign(&mut self, source: Source) {
+        self.draws.push(Draw {
+            source,
+            instances: self.instances.len(),
+            vertices: self.vertices.len(),
+            params: self.params.len(),
+            batches: self.batches.len(),
+            last: self.batches.last().copied(),
+        });
+        self.kept = self.draws.len();
+    }
+
+    /// Whether both would paint the same pixels. Compares the bytes of what does not come from
+    /// the same scenes, so a NaN equals itself.
     pub(crate) fn matches(&self, other: &Self) -> bool {
+        let both = self.draws.iter().zip(&other.draws);
+        let alike = both.take_while(|(draw, other)| draw.source == other.source);
+        let (instances, vertices, params) = alike.last().map_or((0, 0, 0), |(draw, _)| {
+            (draw.instances, draw.vertices, draw.params)
+        });
         self.size == other.size
             && self.clear == other.clear
             && self.glyphs == other.glyphs
             && self.batches == other.batches
-            && same(&self.instances, &other.instances)
-            && same(&self.vertices, &other.vertices)
-            && same(&self.params, &other.params)
+            && same(&self.instances[instances..], &other.instances[instances..])
+            && same(&self.vertices[vertices..], &other.vertices[vertices..])
+            && same(&self.params[params..], &other.params[params..])
     }
 }
 

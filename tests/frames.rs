@@ -80,6 +80,70 @@ fn a_frame_without_the_window_keeps_the_last_picture() {
 }
 
 #[test]
+fn a_scene_kept_for_many_frames_shows_every_change() {
+    const LEFT: Rect = Rect::new(0.0, 0.0, 4.0, 4.0);
+    const RIGHT: Rect = Rect::new(4.0, 0.0, 4.0, 4.0);
+    let [red, green, blue] =
+        [(255, 0, 0), (0, 255, 0), (0, 0, 255)].map(|(r, g, b)| Color::rgb(r, g, b));
+    let whole = Camera::new(Rect::new(0.0, 0.0, 8.0, 4.0), Rect::new(0.0, 0.0, 8.0, 4.0));
+    let mut stage = Stage::new(8.0, 4.0).unwrap();
+    // Long enough for every copy of the scenes to come from an earlier frame.
+    let show = |stage: &mut Stage, scenes: &[&Scene], camera: Camera| {
+        for _ in 0..3 {
+            stage.frame(0.0, &mut |frame| {
+                let mut window = frame.graphics.window(Color::BLACK);
+                scenes.iter().for_each(|scene| window.draw(scene, camera));
+                Flow::Continue
+            });
+        }
+        assert!(!stage.painted());
+        let picture = stage.picture().unwrap();
+        [picture.pixel(2, 2).unwrap(), picture.pixel(6, 2).unwrap()]
+    };
+
+    let (mut ground, mut above) = (Scene::new(), Scene::new());
+    ground.panel(LEFT, 0.0, red);
+    for color in [green, blue] {
+        above.clear();
+        above.panel(RIGHT, 0.0, color);
+        assert_eq!(show(&mut stage, &[&ground, &above], whole), [red, color]);
+    }
+    assert_eq!(show(&mut stage, &[&ground], whole), [red, Color::BLACK]);
+    let half = Camera::new(LEFT, LEFT);
+    assert_eq!(show(&mut stage, &[&above], half), [Color::BLACK; 2]);
+    assert_eq!(show(&mut stage, &[&above], whole), [Color::BLACK, blue]);
+
+    // Two copies that go on differently.
+    let mut copy = ground.clone();
+    ground.panel(RIGHT, 0.0, green);
+    copy.panel(RIGHT, 0.0, blue);
+    assert_eq!(show(&mut stage, &[&ground], whole), [red, green]);
+    assert_eq!(show(&mut stage, &[&copy], whole), [red, blue]);
+
+    // A picture that arrives after its scene and leaves before it.
+    let mut atlas = AtlasBuilder::new(Filter::Nearest);
+    let region = atlas.add(&Image::filled(4, 4, green).unwrap()).unwrap();
+    ground.clear();
+    ground.sprite(RIGHT.center(), Sprite::new(region));
+    assert_eq!(show(&mut stage, &[&ground], whole), [Color::BLACK; 2]);
+    let atlas = stage.graphics().load(atlas).unwrap();
+    assert_eq!(show(&mut stage, &[&ground], whole), [Color::BLACK, green]);
+    stage.graphics().unload(atlas);
+    assert_eq!(show(&mut stage, &[&ground], whole), [Color::BLACK; 2]);
+
+    // Drawn in the middle of a group, which then moves behind what was there before.
+    ground.clear();
+    ground.panel(LEFT, 0.0, red);
+    ground.group(Group::ordered(-1), |scene| {
+        scene.panel(LEFT, 0.0, blue);
+        scene.group(Group::default(), |scene| {
+            assert_eq!(show(&mut stage, &[scene], whole), [blue, Color::BLACK]);
+        });
+    });
+    assert_eq!(show(&mut stage, &[&ground], whole), [red, Color::BLACK]);
+}
+
+#[test]
 fn the_clock_never_jumps() {
     let mut stage = Stage::blind(4.0, 4.0);
     let mut tick = |delta: f32, flow: Flow, event: Option<Event>| {
@@ -190,25 +254,35 @@ fn a_blind_stage_accepts_everything_and_shows_nothing() {
 fn a_full_glyph_page_starts_over_with_the_next_frame() {
     let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
     let mut stage = Stage::new(64.0, 64.0).unwrap();
-    let mut scene = Scene::new();
-    let mut show = |sizes: std::ops::Range<u32>, stage: &mut Stage| {
-        scene.clear();
+    let texts = |sizes: std::ops::Range<u32>, last: f32| {
+        let mut scene = Scene::new();
         for size in sizes {
             let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@&%$";
             scene.text(&font, alphabet, (-9000.0, 0.0), size as f32, Color::BLACK);
         }
         // Between two texts, so the last letter is a draw call of its own and leaves none.
         scene.panel(Rect::new(0.0, 0.0, 1.0, 1.0), 0.0, Color::WHITE);
-        scene.text(&font, "H", (10.0, 60.0), 64.0, Color::BLACK);
+        scene.text(&font, "H", (10.0, 60.0), last, Color::BLACK);
+        scene
+    };
+    let mut show = |scenes: &[&Scene]| {
         let flow = stage.frame(0.0, &mut |frame| {
             let camera = frame.screen.camera();
-            frame.graphics.window(Color::WHITE).draw(&scene, camera);
+            let mut window = frame.graphics.window(Color::WHITE);
+            scenes.iter().for_each(|scene| window.draw(scene, camera));
             Flow::Wait
         });
-        let picture = stage.picture().unwrap();
-        (flow, picture.pixels().contains(&0))
+        let pixels = stage.picture().unwrap().pixels().to_vec();
+        (flow, pixels.contains(&0), pixels)
     };
+    let (one, many) = (texts(0..0, 32.0), texts(190..256, 64.0));
+    let letter = show(&[&one]);
+    assert!(matches!(letter, (Flow::Wait, true, _)));
+    assert_eq!(show(&[&one]), letter);
     // More than sixteen million texels of glyphs: the last letter finds no room.
-    assert_eq!(show(190..256, &mut stage), (Flow::Continue, false));
-    assert_eq!(show(0..0, &mut stage), (Flow::Wait, true));
+    assert!(matches!(show(&[&many]), (Flow::Continue, false, _)));
+    // Others take the place the letter had on the page.
+    let mut hidden = Scene::new();
+    hidden.text(&font, "OX", (-9000.0, 0.0), 32.0, Color::BLACK);
+    assert_eq!(show(&[&one, &hidden]), letter);
 }

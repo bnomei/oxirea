@@ -2,12 +2,13 @@
 //!
 //! Scenes drawn during a frame are copied into one recording per attachment. When the frame
 //! ends, an attachment whose recording equals what it already shows is left alone: a resting
-//! window or a cached backdrop then costs a comparison instead of a repaint.
+//! window or a cached backdrop then costs a comparison instead of a repaint. A recording also
+//! remembers its scenes, so those that did not change since are neither copied nor compared.
 
 use crate::atlas::TextureId;
 use crate::font::{raster_size, Glyphs};
 use crate::gpu::{
-    paint, Attachment, Backend, BackendError, Batch, Filter, Instance, Kind, Recording,
+    paint, Attachment, Backend, BackendError, Batch, Filter, Instance, Kind, Recording, Source,
     TextureDesc, TextureSlot, TextureUse,
 };
 use crate::scene::{Run, RunKind, Tape};
@@ -27,6 +28,8 @@ use std::fmt;
 pub struct Graphics {
     backend: Box<dyn Backend>,
     textures: Vec<Texture>,
+    /// Counts pictures that came or went.
+    changes: u32,
     /// Freed during this frame, whose recordings may still show them.
     doomed: Vec<TextureSlot>,
     /// Name and source of every compiled effect.
@@ -173,6 +176,7 @@ impl Graphics {
         Self {
             backend,
             textures: Vec::new(),
+            changes: 0,
             doomed: Vec::new(),
             effects: Vec::new(),
             glyphs: Glyphs::default(),
@@ -205,7 +209,7 @@ impl Graphics {
         let slot = self.free_slot();
         self.backend
             .create_pictures(slot, desc, atlas.stride, &pages)?;
-        self.textures[slot as usize] = Texture::new(atlas.id, None);
+        self.put(slot, Texture::new(atlas.id, None));
         Ok(Atlas(atlas.id))
     }
 
@@ -264,7 +268,7 @@ impl Graphics {
             filter,
         };
         self.backend.create_target(slot, desc)?;
-        self.textures[slot as usize] = Texture::new(id, Some(filter));
+        self.put(slot, Texture::new(id, Some(filter)));
         Ok(Target {
             id,
             size: [width as u16, height as u16],
@@ -481,8 +485,9 @@ impl Graphics {
         Ok(surface.valid)
     }
 
-    /// Notes which version of each picture a recording is about to show.
+    /// Completes a recording that is about to be shown and notes the version of each picture.
     fn refresh(&self, recording: &mut Recording) {
+        recording.cut();
         recording.glyphs = self.glyphs.generation;
         for batch in &mut recording.batches {
             if let Some(used) = &mut batch.texture {
@@ -534,8 +539,14 @@ impl Graphics {
         slot as u32
     }
 
+    fn put(&mut self, slot: TextureSlot, texture: Texture) {
+        self.changes = self.changes.wrapping_add(1);
+        self.textures[slot as usize] = texture;
+    }
+
     fn free(&mut self, id: TextureId) {
         if let Some(slot) = self.slot(id) {
+            self.changes = self.changes.wrapping_add(1);
             let texture = &mut self.textures[slot as usize];
             (texture.id, texture.surface) = (None, None);
             self.queue.retain(|&queued| queued != slot);
@@ -571,24 +582,18 @@ impl Canvas<'_> {
         // Taken out so the pictures it shows can be looked up meanwhile.
         let mut recording = std::mem::take(&mut graphics.surface(onto).next);
         if let Some(lens) = Lens::new(camera, self.scale, recording.size) {
-            let mut order = std::mem::take(&mut graphics.sorted);
-            let mut last = None;
-            if tape.unsorted {
-                sort(&tape.runs, &mut order, &mut graphics.spare);
-                for &key in &order {
-                    let run = &tape.runs[key as u32 as usize];
-                    if !join(tape, run, last, &mut recording) {
-                        last = graphics.copy(tape, run, &lens, onto, &mut recording);
-                    }
-                }
-            } else {
-                for run in &tape.runs {
-                    if !join(tape, run, last, &mut recording) {
-                        last = graphics.copy(tape, run, &lens, onto, &mut recording);
-                    }
-                }
+            let source = Source {
+                scene: tape.edition(),
+                view: lens.view(),
+                edges: lens.edges,
+                textures: graphics.changes,
+                glyphs: graphics.glyphs.generation,
+            };
+            if !recording.keep(&source) {
+                recording.cut();
+                graphics.copy_all(tape, &lens, onto, &mut recording);
+                recording.sign(source);
             }
-            graphics.sorted = order;
         }
         graphics.surface(onto).next = recording;
     }
@@ -663,6 +668,11 @@ impl Lens {
         })
     }
 
+    /// Scale and offset from scene units to pixels.
+    fn view(&self) -> [f32; 4] {
+        [self.zoom.x, self.zoom.y, self.offset.x, self.offset.y]
+    }
+
     /// The visible part of a clip rectangle as `[x, y, width, height]`.
     fn scissor(&self, clip: Option<Rect>) -> Option<[u32; 4]> {
         let [left, top, right, bottom] = match clip {
@@ -692,6 +702,28 @@ fn pixels([from, to]: [Vec2; 2], edges: [u32; 4]) -> Option<[u32; 4]> {
 }
 
 impl Graphics {
+    /// Copies the runs of a scene, sorted, into the recording of an attachment.
+    fn copy_all(&mut self, tape: &Tape, lens: &Lens, onto: Attachment, recording: &mut Recording) {
+        let mut order = std::mem::take(&mut self.sorted);
+        let mut last = None;
+        if tape.unsorted {
+            sort(&tape.runs, &mut order, &mut self.spare);
+            for &key in &order {
+                let run = &tape.runs[key as u32 as usize];
+                if !join(tape, run, last, recording) {
+                    last = self.copy(tape, run, lens, onto, recording);
+                }
+            }
+        } else {
+            for run in &tape.runs {
+                if !join(tape, run, last, recording) {
+                    last = self.copy(tape, run, lens, onto, recording);
+                }
+            }
+        }
+        self.sorted = order;
+    }
+
     /// Copies one run of a scene into the recording of an attachment. Returns the run if the
     /// next one may [`join`] its batch.
     fn copy<'t>(
@@ -720,7 +752,7 @@ impl Graphics {
             kind: Kind::Instances,
             texture,
             scissor,
-            view: [lens.zoom.x, lens.zoom.y, lens.offset.x, lens.offset.y],
+            view: lens.view(),
             first: recording.instances.len() as u32,
             count: run.count,
             params: 0,

@@ -9,6 +9,7 @@ use crate::gpu::{paint, Instance, Vertex};
 use crate::shape::{line, stroke};
 use crate::{Color, Effect, Group, Rect, Region, Shape, Sprite};
 use glam::Vec2;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// One corner of [`Scene::quad`].
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -25,6 +26,7 @@ pub struct Corner {
 ///
 /// Later items draw above earlier ones unless you change group order with [`Group::ordered`].
 /// Reuse a static scene across frames or call [`Scene::clear`] to rebuild it with the same buffers.
+/// Drawing one that did not change costs next to nothing if it comes before those that did.
 ///
 /// `Z` names the zones. A game usually has one enum for everything touchable; a scene without
 /// zones is a plain `Scene`.
@@ -325,9 +327,39 @@ impl Place {
     }
 }
 
+/// Belongs to one recording from one [`Scene::clear`] to the next. A copy gets its own, because
+/// both can go on differently.
+#[derive(Debug)]
+struct Stamp(u64);
+
+impl Stamp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Clone for Stamp {
+    fn clone(&self) -> Self {
+        Self::new()
+    }
+}
+
+/// What a tape holds at one moment. Tapes only grow, so equal editions hold equal items.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Edition {
+    stamp: u64,
+    moves: u32,
+    instances: usize,
+    vertices: usize,
+}
+
 /// The visible part of a scene, whatever its zones are called.
 #[derive(Clone, Debug)]
 pub(crate) struct Tape {
+    stamp: Stamp,
+    /// How often a group that ended changed the order of what was there already.
+    moves: u32,
     pub instances: Vec<Instance>,
     pub vertices: Vec<Vertex>,
     pub params: Vec<[f32; 4]>,
@@ -354,6 +386,8 @@ pub(crate) struct Outer {
 impl Default for Tape {
     fn default() -> Self {
         Self {
+            stamp: Stamp::new(),
+            moves: 0,
             instances: Vec::new(),
             vertices: Vec::new(),
             params: Vec::new(),
@@ -372,6 +406,15 @@ impl Default for Tape {
 }
 
 impl Tape {
+    pub(crate) fn edition(&self) -> Edition {
+        Edition {
+            stamp: self.stamp.0,
+            moves: self.moves,
+            instances: self.instances.len(),
+            vertices: self.vertices.len(),
+        }
+    }
+
     fn clear(&mut self) {
         let mut empty = Self::default();
         std::mem::swap(&mut empty.instances, &mut self.instances);
@@ -594,6 +637,7 @@ impl Tape {
             self.sort(outer.first);
         }
         if self.unsorted || order != 0 {
+            self.moves = self.moves.wrapping_add(1);
             for run in &mut self.runs[outer.first..] {
                 run.order = order;
             }
