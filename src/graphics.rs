@@ -43,8 +43,10 @@ pub struct Graphics {
     queue: Vec<TextureSlot>,
     /// Whether the system had no surface for the window in this frame.
     missed: bool,
-    /// Order and position of each run, packed so that sorting compares plain numbers.
+    /// Order and position of each run, sorted.
     sorted: Vec<u64>,
+    /// Room for sorting.
+    spare: Vec<u64>,
 }
 
 /// One slot. Without an id it is free.
@@ -181,6 +183,7 @@ impl Graphics {
             queue: Vec::new(),
             missed: false,
             sorted: Vec::new(),
+            spare: Vec::new(),
         }
     }
 
@@ -571,12 +574,7 @@ impl Canvas<'_> {
             let mut order = std::mem::take(&mut graphics.sorted);
             let mut last = None;
             if tape.unsorted {
-                order.clear();
-                order.extend((0..).zip(&tape.runs).map(|(place, run)| {
-                    // Flipping the sign bit makes negative orders the smallest.
-                    u64::from(run.order as u32 ^ 1 << 31) << 32 | place
-                }));
-                order.sort_unstable();
+                sort(&tape.runs, &mut order, &mut graphics.spare);
                 for &key in &order {
                     let run = &tape.runs[key as u32 as usize];
                     last = graphics.copy(tape, run, last, &lens, onto, &mut recording);
@@ -589,6 +587,48 @@ impl Canvas<'_> {
             graphics.sorted = order;
         }
         graphics.surface(onto).next = recording;
+    }
+}
+
+/// Fills `keys` with the order of each run above its position, sorted.
+///
+/// Counts digits instead of comparing keys. Orders are mostly rows or layers, so digits as wide
+/// as their range allows take one or two passes.
+fn sort(runs: &[Run], keys: &mut Vec<u64>, spare: &mut Vec<u64>) {
+    /// Bits of the widest digit, whose counts still fit the fastest memory.
+    const WIDEST: u32 = 11;
+    let low = runs.iter().map(|run| run.order).min().unwrap_or(0);
+    let mut used = 0;
+    keys.clear();
+    keys.extend((0..).zip(runs).map(|(place, run)| {
+        let order = run.order.abs_diff(low);
+        used |= order;
+        u64::from(order) << 32 | place
+    }));
+    if runs.len() < 64 {
+        // Too few to pay for the counts.
+        return keys.sort_unstable();
+    }
+    let bits = 32 - used.leading_zeros();
+    let passes = bits.div_ceil(WIDEST).max(1);
+    let width = bits.div_ceil(passes);
+    spare.resize(runs.len(), 0);
+    for pass in 0..passes {
+        let digit = |key: u64| (key >> (32 + pass * width)) as usize & ((1 << width) - 1);
+        let mut starts = [0u32; 1 << WIDEST];
+        for &key in &*keys {
+            starts[digit(key)] += 1;
+        }
+        let mut start = 0;
+        for count in &mut starts[..1 << width] {
+            start += std::mem::replace(count, start);
+        }
+        for &key in &*keys {
+            let start = &mut starts[digit(key)];
+            spare[*start as usize] = key;
+            *start += 1;
+        }
+        std::mem::swap(keys, spare);
     }
 }
 
@@ -832,6 +872,29 @@ fn add_batch(batches: &mut Vec<Batch>, batch: Batch) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Group;
+
+    #[test]
+    fn sorting_keeps_equal_orders_in_place_whatever_their_range() {
+        let mut seed = 7u32;
+        let (mut keys, mut spare) = (Vec::new(), Vec::new());
+        for (count, range) in [(9, 5), (64, 1), (300, 700), (300, 9_999), (500, u32::MAX)] {
+            let mut scene = Scene::new();
+            for _ in 0..count {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let order = ((seed ^ seed >> 15) % range).wrapping_sub(range / 2) as i32;
+                scene.group(Group::ordered(order), |scene| {
+                    scene.panel(Rect::default(), 0.0, Color::WHITE);
+                });
+            }
+            let runs = &scene.tape.runs;
+            sort(runs, &mut keys, &mut spare);
+            let sorted: Vec<_> = keys.iter().map(|&key| key as u32 as usize).collect();
+            let mut expected: Vec<_> = (0..runs.len()).collect();
+            expected.sort_by_key(|&place| runs[place].order);
+            assert_eq!(sorted, expected, "{count} runs with {range} orders");
+        }
+    }
 
     #[test]
     fn letters_snap_to_the_nearest_pixel_and_halves_go_up() {
