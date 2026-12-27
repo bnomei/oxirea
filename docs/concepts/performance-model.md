@@ -53,10 +53,11 @@ items share a draw call.
 
 `Scene::clear` retains capacity. The [allocation test](../../tests/allocation.rs) checks a warmed
 workload with reusable buffers. Larger scenes, new glyphs, and new resources can still allocate.
-Keeping a large map in one scene also means copying commands for objects outside the viewport
-whenever the camera moves.
-Compare that approach with recording visible tiles using the `wide_level` benchmark on your
-target hardware.
+A camera that moves over a large scene copies only what it may show. From the second frame on, a
+scene that did not change knows what each block of 64 neighboring sprites and shapes covers, and
+blocks out of view are left out. So record a map in chunks or columns rather than in random order.
+Strokes, text, effects and scenes recorded anew are always copied whole. The `wide_level`
+benchmark pans over ten screens of tiles.
 
 Atlas pages and render targets use four bytes per pixel for color data. A 2048 × 2048 page
 uses 16 MiB. Release unused resources with `Graphics::unload` or `Graphics::destroy_target`.

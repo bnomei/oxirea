@@ -144,6 +144,88 @@ fn a_scene_kept_for_many_frames_shows_every_change() {
 }
 
 #[test]
+fn a_camera_over_a_large_level_misses_nothing() {
+    const VIEW: Rect = Rect::new(0.0, 0.0, 40.0, 40.0);
+    let bars = |scene: &mut Scene, bars: std::ops::Range<u16>| {
+        for i in bars {
+            // Upright, but only because they are turned.
+            let shape = Shape::rect((60.0, 0.5), Color::rgb(255, i as u8, (i >> 8) as u8));
+            let at = vec2(f32::from(i / 64) * 50.0 + f32::from(i % 64), 0.0);
+            scene.shape(at, shape.with_angle(std::f32::consts::FRAC_PI_2));
+        }
+    };
+    let clipped = |scene: &mut Scene, count: usize, x: f32| {
+        let group = Group {
+            clip: Some(Rect::new(0.0, 0.0, 1000.0, 15.0)),
+            ..Group::default()
+        };
+        // The same clip twice, which must end with the outer group.
+        scene.group(group, |scene| {
+            scene.group(group, |scene| {
+                let panel = Rect::new(x, 0.0, 20.0, 40.0);
+                (0..count).for_each(|_| scene.panel(panel, 0.0, Color::BLACK));
+            });
+        });
+    };
+    let mut stage = Stage::new(40.0, 40.0).unwrap();
+    let mut atlas = AtlasBuilder::new(Filter::Nearest);
+    let red = Image::painted(2, 2, |_| Color::rgb(255, 0, 0)).unwrap();
+    let red = atlas.add(&red).unwrap();
+    stage.graphics().load(atlas).unwrap();
+    let record = || {
+        let mut scene = Scene::new();
+        // Short runs with the same clip, between them a long one without it and one out of view,
+        // which ends with a block of 64.
+        clipped(&mut scene, 1, 200.0);
+        bars(&mut scene, 0..319);
+        clipped(&mut scene, 192, 9000.0);
+        clipped(&mut scene, 1, 200.0);
+        clipped(&mut scene, 2, 210.0);
+        let mirrored = Sprite {
+            flip_x: true,
+            flip_y: true,
+            ..Sprite::new(red).with_size((60.0, 4.0))
+        };
+        (0..192).for_each(|i| scene.sprite(vec2(400.0, i as f32 * 0.2), mirrored));
+        scene
+    };
+    let mut show = |scene: &Scene, left: f32, top: f32| {
+        stage.frame(0.0, &mut |frame| {
+            let camera = Camera::new(Rect::new(left, top, 40.0, 40.0), VIEW);
+            frame.graphics.window(Color::WHITE).draw(scene, camera);
+            Flow::Continue
+        });
+        stage.picture().unwrap()
+    };
+    let nothing = show(&Scene::new(), 0.0, 0.0);
+    let mut kept = record();
+    for (left, top) in [
+        (0.0, 0.0),
+        (13.0, 2.0),
+        (190.0, 0.0),
+        (190.0, 20.0),
+        (55.0, -65.0),
+        (-39.0, 0.0),
+        (425.0, 0.0),
+        (335.0, 0.0),
+    ] {
+        let picture = show(&kept, left, top);
+        assert_ne!(picture, nothing);
+        // A new scene knows nothing about its items yet and draws all of them.
+        assert_eq!(picture, show(&record(), left, top), "{left} {top}");
+        show(&kept, left, top);
+    }
+    // Items are measured in blocks of 64. The last one was not full and goes on beside itself.
+    let mut fresh = record();
+    for scene in [&mut kept, &mut fresh] {
+        bars(scene, 320..600);
+    }
+    let picture = show(&kept, 245.0, 0.0);
+    assert_ne!(picture, nothing);
+    assert_eq!(picture, show(&fresh, 245.0, 0.0));
+}
+
+#[test]
 fn the_clock_never_jumps() {
     let mut stage = Stage::blind(4.0, 4.0);
     let mut tick = |delta: f32, flow: Flow, event: Option<Event>| {

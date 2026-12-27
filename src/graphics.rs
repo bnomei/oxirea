@@ -11,9 +11,9 @@ use crate::gpu::{
     paint, Attachment, Backend, BackendError, Batch, Filter, Instance, Kind, Recording, Source,
     TextureDesc, TextureSlot, TextureUse,
 };
-use crate::scene::{Run, RunKind, Tape};
+use crate::scene::{Run, RunKind, Tape, BLOCK};
 use crate::{Atlas, AtlasBuilder, Camera, Color, Effect, Image, Rect, Region, Scene};
-use glam::Vec2;
+use glam::{Vec2, Vec4};
 use std::fmt;
 
 /// Owns the atlases, render targets, and effects for one game or test stage.
@@ -590,6 +590,10 @@ impl Canvas<'_> {
                 glyphs: graphics.glyphs.generation,
             };
             if !recording.keep(&source) {
+                if graphics.surface(onto).shown.has(source.scene) {
+                    // A camera moves over it, so it pays to know what lies where.
+                    tape.measure();
+                }
                 recording.cut();
                 graphics.copy_all(tape, &lens, onto, &mut recording);
                 recording.sign(source);
@@ -685,6 +689,16 @@ impl Lens {
         };
         Some([left, top, right - left, bottom - top])
     }
+
+    /// The edges of a clip rectangle in scene units, in the form of [`Tape::bounds`]. A block
+    /// that stays below any of the four is hidden.
+    fn edges(&self, [x, y, width, height]: [u32; 4]) -> Vec4 {
+        let unit = |x: u32, y: u32| (Vec2::new(x as f32, y as f32) - self.offset) / self.zoom;
+        let (from, to) = (unit(x, y), unit(x + width, y + height));
+        // Room for the soft edge of shapes, which a camera that stretches widens.
+        let soft = 2.0 / (self.zoom.x * self.zoom.y).sqrt();
+        Vec4::new(from.x, from.y, -to.x, -to.y) - soft
+    }
 }
 
 /// Rounds two corners to pixels within `edges`. `None` when nothing is left.
@@ -705,10 +719,31 @@ impl Graphics {
     /// Copies the runs of a scene, sorted, into the recording of an attachment.
     fn copy_all(&mut self, tape: &Tape, lens: &Lens, onto: Attachment, recording: &mut Recording) {
         let mut order = std::mem::take(&mut self.sorted);
-        let mut last = None;
         if tape.unsorted {
             sort(&tape.runs, &mut order, &mut self.spare);
-            for &key in &order {
+        }
+        match tape.bounds.get() {
+            Some(bounds) if !bounds.is_empty() => {
+                self.copy_measured(tape, bounds, &order, lens, onto, recording);
+            }
+            _ => self.copy_runs(tape, &order, lens, onto, recording),
+        }
+        self.sorted = order;
+    }
+
+    /// Copies all runs in `order`, which counts only if the scene is unsorted.
+    #[inline(never)]
+    fn copy_runs(
+        &mut self,
+        tape: &Tape,
+        order: &[u64],
+        lens: &Lens,
+        onto: Attachment,
+        recording: &mut Recording,
+    ) {
+        let mut last = None;
+        if tape.unsorted {
+            for &key in order {
                 let run = &tape.runs[key as u32 as usize];
                 if !join(tape, run, last, recording) {
                     last = self.copy(tape, run, lens, onto, recording);
@@ -721,7 +756,72 @@ impl Graphics {
                 }
             }
         }
-        self.sorted = order;
+    }
+
+    /// Like [`copy_runs`](Self::copy_runs), but leaves out what lies out of view.
+    // Kept apart, because a few more branches slow down copying letters and short runs.
+    #[inline(never)]
+    fn copy_measured(
+        &mut self,
+        tape: &Tape,
+        bounds: &[Vec4],
+        order: &[u64],
+        lens: &Lens,
+        onto: Attachment,
+        recording: &mut Recording,
+    ) {
+        let mut last = None;
+        for place in 0..tape.runs.len() {
+            let sorted = order.get(place).filter(|_| tape.unsorted);
+            let run = &tape.runs[sorted.map_or(place, |&key| key as u32 as usize)];
+            if run.is_long() {
+                self.copy_visible(tape, run, bounds, lens, onto, recording);
+                last = None;
+            } else if !join(tape, run, last, recording) {
+                last = self.copy(tape, run, lens, onto, recording);
+            }
+        }
+    }
+
+    /// Copies a long run in parts, without the blocks that lie out of view.
+    fn copy_visible(
+        &mut self,
+        tape: &Tape,
+        run: &Run,
+        bounds: &[Vec4],
+        lens: &Lens,
+        onto: Attachment,
+        recording: &mut Recording,
+    ) {
+        let Some(scissor) = lens.scissor(run.clip) else {
+            return;
+        };
+        let edges = lens.edges(scissor);
+        let hidden = |at: u32| {
+            let block = bounds.get(at as usize / BLOCK);
+            block.is_some_and(|all| all.cmplt(edges).any())
+        };
+        let end = run.first + run.count;
+        let next = |at: u32| ((at / BLOCK as u32 + 1) * BLOCK as u32).min(end);
+        let mut at = run.first;
+        while at < end {
+            let first = at;
+            while at < end && !hidden(at) {
+                at = next(at);
+            }
+            if at > first {
+                let count = at - first;
+                let part = Run {
+                    first,
+                    count,
+                    ..*run
+                };
+                self.copy(tape, &part, lens, onto, recording);
+            }
+            while at < end && hidden(at) {
+                at = next(at);
+            }
+        }
     }
 
     /// Copies one run of a scene into the recording of an attachment. Returns the run if the
@@ -828,14 +928,16 @@ impl Graphics {
     ) {
         let zoom = lens.zoom;
         let shrink = zoom.recip();
-        let mut last = (f32::NAN, u16::MAX);
+        let mut last = u64::MAX;
         let (mut strike, mut stretch) = (0, Vec2::ONE);
         for letter in letters {
             let [glyph, font, ..] = letter.data;
             let size = letter.half[0];
             let face = &tape.fonts[usize::from(font)];
-            if last != (size, font) {
-                last = (size, font);
+            // One comparison for every letter instead of three.
+            let look = u64::from(size.to_bits()) << 16 | u64::from(font);
+            if last != look {
+                last = look;
                 let pixels = size * zoom.y;
                 let raster = raster_size(pixels);
                 strike = self.glyphs.strike(face, raster);

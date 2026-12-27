@@ -197,6 +197,11 @@ impl Recording {
         same
     }
 
+    /// Whether a scene is part of the recording, whatever its camera.
+    pub(crate) fn has(&self, scene: Edition) -> bool {
+        self.draws.iter().any(|draw| draw.source.scene == scene)
+    }
+
     /// Forgets what was left over but keeps its memory.
     pub(crate) fn cut(&mut self) {
         self.draws.truncate(self.kept);

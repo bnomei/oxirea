@@ -8,8 +8,9 @@ use crate::font::Font;
 use crate::gpu::{paint, Instance, Vertex};
 use crate::shape::{line, stroke};
 use crate::{Color, Effect, Group, Rect, Region, Shape, Sprite};
-use glam::Vec2;
+use glam::{Vec2, Vec4};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 /// One corner of [`Scene::quad`].
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -298,6 +299,13 @@ pub(crate) struct Run {
     pub params: u32,
 }
 
+impl Run {
+    /// Whether it is worth looking for parts that are out of view.
+    pub(crate) fn is_long(&self) -> bool {
+        self.kind == RunKind::Instances && self.count as usize >= 2 * BLOCK
+    }
+}
+
 /// Maps a group's units onto the scene's.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Place {
@@ -354,6 +362,9 @@ pub(crate) struct Edition {
     vertices: usize,
 }
 
+/// Instances that are drawn or left out together when a scene is larger than the view.
+pub(crate) const BLOCK: usize = 64;
+
 /// The visible part of a scene, whatever its zones are called.
 #[derive(Clone, Debug)]
 pub(crate) struct Tape {
@@ -361,6 +372,10 @@ pub(crate) struct Tape {
     /// How often a group that ended changed the order of what was there already.
     moves: u32,
     pub instances: Vec<Instance>,
+    /// What each full block of [`BLOCK`] instances covers at any angle: its right and lower edge,
+    /// then its left and upper edge negated. Known after [`Tape::measure`], and until the scene
+    /// is cleared, because recorded items never change.
+    pub bounds: OnceLock<Vec<Vec4>>,
     pub vertices: Vec<Vertex>,
     pub params: Vec<[f32; 4]>,
     pub fonts: Vec<Font>,
@@ -389,6 +404,7 @@ impl Default for Tape {
             stamp: Stamp::new(),
             moves: 0,
             instances: Vec::new(),
+            bounds: OnceLock::new(),
             vertices: Vec::new(),
             params: Vec::new(),
             fonts: Vec::new(),
@@ -413,6 +429,24 @@ impl Tape {
             instances: self.instances.len(),
             vertices: self.vertices.len(),
         }
+    }
+
+    /// Finds the bounds of each block if the scene has long runs. Costs as much as copying it.
+    pub(crate) fn measure(&self) {
+        self.bounds.get_or_init(|| {
+            if !self.runs.iter().any(Run::is_long) {
+                return Vec::new();
+            }
+            let blocks = self.instances.chunks_exact(BLOCK);
+            let bounds = blocks.map(|block| {
+                block.iter().fold(Vec4::NEG_INFINITY, |all, item| {
+                    let ([x, y], [w, h]) = (item.center, item.half);
+                    // In this order an item that lies nowhere changes nothing.
+                    (Vec4::new(x, y, -x, -y) + (w.abs() + h.abs())).max(all)
+                })
+            });
+            bounds.collect()
+        });
     }
 
     fn clear(&mut self) {
