@@ -338,7 +338,8 @@ pub(crate) struct Tape {
 /// What a group puts back when it ends.
 pub(crate) struct Outer {
     place: Place,
-    clip: Option<Rect>,
+    /// What clipped the group's neighbors, if the group has a clip of its own.
+    clip: Option<Option<Rect>>,
     floor: usize,
     first: usize,
     unsorted: bool,
@@ -516,6 +517,9 @@ impl Tape {
 
     #[cold]
     fn start(&mut self, kind: RunKind, texture: Option<TextureId>, first: usize) {
+        if self.runs.len() == self.runs.capacity() {
+            return self.grow(kind, texture, first);
+        }
         self.runs.push(Run {
             kind,
             texture,
@@ -528,12 +532,20 @@ impl Tape {
         });
     }
 
+    // Kept apart, or every new run would save the registers that only growing needs.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, kind: RunKind, texture: Option<TextureId>, first: usize) {
+        self.runs.reserve(1);
+        self.start(kind, texture, first);
+    }
+
     #[allow(clippy::inline_always)]
     #[inline(always)]
     fn enter(&mut self, group: &Group) -> Outer {
         let outer = Outer {
             place: self.place,
-            clip: self.clip,
+            clip: group.clip.map(|_| self.clip),
             floor: self.floor,
             first: self.runs.len(),
             unsorted: self.unsorted,
@@ -542,11 +554,11 @@ impl Tape {
             self.narrow(clip);
         }
         let offset = group.around * (1.0 - group.scale) + group.offset;
-        self.place = Place {
-            scale: outer.place.scale * group.scale,
-            offset: outer.place.point(offset),
-            opacity: outer.place.opacity * group.opacity.clamp(0.0, 1.0),
-        };
+        if offset != Vec2::ZERO {
+            self.place.offset = self.place.point(offset);
+        }
+        self.place.scale *= group.scale;
+        self.place.opacity *= group.opacity.clamp(0.0, 1.0);
         self.floor = self.runs.len();
         self.unsorted = false;
         outer
@@ -564,23 +576,33 @@ impl Tape {
     }
 
     fn leave(&mut self, outer: Outer, order: i32) {
-        let runs = &mut self.runs[outer.first..];
         if self.unsorted {
-            runs.sort_unstable_by_key(|run| (run.order, run.sequence));
-            for (sequence, run) in (outer.first as u32..).zip(&mut *runs) {
-                run.sequence = sequence;
-            }
+            self.sort(outer.first);
         }
         if self.unsorted || order != 0 {
-            for run in runs {
+            for run in &mut self.runs[outer.first..] {
                 run.order = order;
             }
         }
         // The last run may go on in the outer group unless it was moved or drawn differently.
-        let ended = self.unsorted || order != 0 || self.clip != outer.clip;
+        let mut ended = self.unsorted || order != 0;
+        if let Some(clip) = outer.clip {
+            ended |= self.clip != clip;
+            self.clip = clip;
+        }
         self.floor = if ended { self.runs.len() } else { outer.floor };
         self.unsorted = outer.unsorted || order != 0;
         self.place = outer.place;
-        self.clip = outer.clip;
+    }
+
+    /// Sorts the runs of a group that ends. Kept apart, because few groups have groups inside
+    /// that change the order.
+    #[cold]
+    fn sort(&mut self, first: usize) {
+        let runs = &mut self.runs[first..];
+        runs.sort_unstable_by_key(|run| (run.order, run.sequence));
+        for (sequence, run) in (first as u32..).zip(runs) {
+            run.sequence = sequence;
+        }
     }
 }
