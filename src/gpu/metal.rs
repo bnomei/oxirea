@@ -52,6 +52,18 @@ inline float uintBitsToFloat(uint bits) { return as_type<float>(bits); }
 #define OXI_CONST constant
 ";
 
+/// What a vertex function hands to the fragment functions, its own and those of effects.
+const PIXEL: &str = "
+struct OxiPixel {
+    float4 position [[position]];
+    float2 at;
+    float4 color;
+    float4 box [[flat]];
+    float4 edge [[flat]];
+    uint paint [[flat]];
+};
+";
+
 const VERTEX: &str = "
 struct OxiInstance {
     packed_float4 place; packed_ushort4 raw; float angle; packed_uchar4 tint; uint paint;
@@ -61,14 +73,6 @@ struct OxiVertex {
 };
 struct OxiView {
     float4 view; float4 canvas; float2 page; float2 glyphs;
-};
-struct OxiPixel {
-    float4 position [[position]];
-    float2 at;
-    float4 color;
-    float4 box [[flat]];
-    float4 edge [[flat]];
-    uint paint [[flat]];
 };
 static OxiPixel oxi_emit(OxiCorner corner, uint paint) {
     return {corner.position, corner.at, corner.color, corner.box, corner.edge, paint};
@@ -105,10 +109,11 @@ vertex OxiPixel oxi_vertex_quad(uint id [[vertex_id]],
 }
 ";
 
+/// Both textures are arrays, because every type of texture takes the compiler 20 ms to load.
 const FRAGMENT: &str = "
 fragment float4 oxi_fragment(OxiPixel in [[stage_in]],
                              texture2d_array<float> page [[texture(0)]],
-                             texture2d<float> glyphs [[texture(1)]],
+                             texture2d_array<float> glyphs [[texture(1)]],
                              sampler sampling [[sampler(0)]]) {
     constexpr sampler smooth(filter::linear, address::clamp_to_edge);
     uint kind = in.paint & 15u;
@@ -117,17 +122,18 @@ fragment float4 oxi_fragment(OxiPixel in [[stage_in]],
         return in.color * page.sample(sampling, at, in.paint >> 8u, level(0.0));
     }
     if (kind == OXI_GLYPH) {
-        return in.color * glyphs.sample(smooth, at, level(0.0)).r;
+        return in.color * glyphs.sample(smooth, at, 0u, level(0.0)).r;
     }
     return oxi_shape(in.paint, in.at, in.color, in.box, in.edge);
 }
 ";
 
 /// What an effect's source sees before its first line. The source becomes the inside of a
-/// struct, so its functions reach `size` and `params` the way GLSL functions reach globals.
+/// struct, so its functions reach `size` and `params` the way GLSL functions reach globals. The
+/// struct refers to the page, because copying a texture takes the compiler another 20 ms.
 const EFFECT_BEFORE: &str = "
 struct OxiEffect {
-    texture2d_array<float> oxi_page;
+    thread const texture2d_array<float> &oxi_page;
     sampler oxi_sampling;
     float4 oxi_box;
     uint oxi_layer;
@@ -170,6 +176,8 @@ pub(crate) struct Metal {
     queue: Object<dyn MTLCommandQueue>,
     /// The window's contents. `None` without a window.
     layer: Option<Retained<CAMetalLayer>>,
+    /// The built-in shaders. Effects take their vertex function from here.
+    library: Object<dyn MTLLibrary>,
     instances: Object<dyn MTLRenderPipelineState>,
     quads: Object<dyn MTLRenderPipelineState>,
     effects: Vec<Object<dyn MTLRenderPipelineState>>,
@@ -219,10 +227,10 @@ impl Metal {
                 let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
                 layer.setColorspace(srgb.as_deref());
             }
-            let source = [PRELUDE, SHARED_SHADER, VERTEX, FRAGMENT].concat();
+            let source = [PRELUDE, SHARED_SHADER, PIXEL, VERTEX, FRAGMENT].concat();
             let library = library(&device, &source).map_err(BackendError)?;
-            let instances = pipeline(&device, &library, "oxi_vertex_instance")?;
-            let quads = pipeline(&device, &library, "oxi_vertex_quad")?;
+            let instances = pipeline(&device, &library, "oxi_vertex_instance", &library)?;
+            let quads = pipeline(&device, &library, "oxi_vertex_quad", &library)?;
             let nearest = sampler(&device, MTLSamplerMinMagFilter::Nearest)?;
             let linear = sampler(&device, MTLSamplerMinMagFilter::Linear)?;
             let plain = MTLTextureUsage::ShaderRead;
@@ -238,6 +246,7 @@ impl Metal {
                 device,
                 queue,
                 layer,
+                library,
                 instances,
                 quads,
                 effects: Vec::new(),
@@ -510,17 +519,10 @@ impl Backend for Metal {
 
     fn create_effect(&mut self, name: &str, source: &str) -> Result<(), BackendError> {
         autoreleasepool(|_| {
-            let parts = [
-                PRELUDE,
-                SHARED_SHADER,
-                VERTEX,
-                EFFECT_BEFORE,
-                source,
-                EFFECT_AFTER,
-            ];
-            let library =
+            let parts = [PRELUDE, PIXEL, EFFECT_BEFORE, source, EFFECT_AFTER];
+            let effect =
                 library(&self.device, &parts.concat()).map_err(|log| shader_error(name, &log))?;
-            let pipeline = pipeline(&self.device, &library, "oxi_vertex_effect")?;
+            let pipeline = pipeline(&self.device, &self.library, "oxi_vertex_effect", &effect)?;
             self.effects.push(pipeline);
             Ok(())
         })
@@ -695,6 +697,7 @@ fn glyph_texture(
     edge: u32,
 ) -> Result<Texture, BackendError> {
     let wanted = MTLTextureDescriptor::new();
+    wanted.setTextureType(MTLTextureType::Type2DArray);
     wanted.setPixelFormat(MTLPixelFormat::R8Unorm);
     unsafe {
         wanted.setWidth(edge as NSUInteger);
@@ -738,16 +741,19 @@ fn library(
         .map_err(|error| error.localizedDescription().to_string())
 }
 
-/// Pairs a vertex function with the fragment function of its library.
+/// Pairs a vertex function with the fragment function of the same or another library.
 fn pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
     library: &ProtocolObject<dyn MTLLibrary>,
     vertex: &str,
+    fragment: &ProtocolObject<dyn MTLLibrary>,
 ) -> Result<Object<dyn MTLRenderPipelineState>, BackendError> {
-    let function = |name: &str| library.newFunctionWithName(&NSString::from_str(name));
+    let function = |library: &ProtocolObject<dyn MTLLibrary>, name: &str| {
+        library.newFunctionWithName(&NSString::from_str(name))
+    };
     let wanted = MTLRenderPipelineDescriptor::new();
-    wanted.setVertexFunction(function(vertex).as_deref());
-    wanted.setFragmentFunction(function("oxi_fragment").as_deref());
+    wanted.setVertexFunction(function(library, vertex).as_deref());
+    wanted.setFragmentFunction(function(fragment, "oxi_fragment").as_deref());
     let color = unsafe { wanted.colorAttachments().objectAtIndexedSubscript(0) };
     color.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
     color.setBlendingEnabled(true);
