@@ -110,27 +110,24 @@ impl Image {
     pub fn from_png(bytes: &[u8]) -> Result<Self, ImageError> {
         let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         decoder.set_transformations(png::Transformations::normalize_to_color8());
+        // Pixels are used as they are stored, so unpacking a color profile would be wasted.
+        decoder.set_ignore_iccp_chunk(true);
         let mut reader = decoder.read_info().map_err(png_error)?;
+        let samples = reader.output_color_type().0.samples();
         let size = reader.output_buffer_size();
+        let size = size.and_then(|size| (size / samples).checked_mul(4));
         let size = size.ok_or(png::DecodingError::LimitsExceeded);
-        let mut data = vec![0; size.map_err(png_error)?];
-        let info = reader.next_frame(&mut data).map_err(png_error)?;
-        data.truncate(info.buffer_size());
-        let pixels = match info.color_type {
-            png::ColorType::Rgba => data,
-            png::ColorType::Rgb => data
-                .chunks_exact(3)
-                .flat_map(|p| [p[0], p[1], p[2], 255])
-                .collect(),
-            png::ColorType::GrayscaleAlpha => data
-                .chunks_exact(2)
-                .flat_map(|p| [p[0], p[0], p[0], p[1]])
-                .collect(),
-            // `normalize_to_color8` expands palettes, so only grayscale is left.
-            png::ColorType::Grayscale | png::ColorType::Indexed => {
-                data.iter().flat_map(|&g| [g, g, g, 255]).collect()
-            }
-        };
+        let mut pixels = vec![0; size.map_err(png_error)?];
+        // Decoded at the end of the buffer, so that pixels can widen in place.
+        let start = pixels.len() / 4 * (4 - samples);
+        let info = reader.next_frame(&mut pixels[start..]).map_err(png_error)?;
+        match samples {
+            // `normalize_to_color8` expands palettes, so a single sample is a shade of gray.
+            1 => widen(&mut pixels, |[g]| [g, g, g, 255]),
+            2 => widen(&mut pixels, |[g, a]| [g, g, g, a]),
+            3 => widen(&mut pixels, |[r, g, b]| [r, g, b, 255]),
+            _ => {}
+        }
         Self::from_rgba8(info.width, info.height, pixels)
     }
 
@@ -204,6 +201,22 @@ fn byte_count(width: u32, height: u32) -> Result<usize, ImageError> {
     Ok(width as usize * height as usize * 4)
 }
 
+/// Turns pixels of `N` samples at the end of the buffer into RGBA ones that fill it.
+fn widen<const N: usize>(pixels: &mut [u8], rgba: impl Fn([u8; N]) -> [u8; 4]) {
+    let start = pixels.len() / 4 * (4 - N);
+    // Copied out in blocks, because a pixel may end where a later one still waits.
+    let mut block = [[0; N]; 64];
+    for done in (0..pixels.len() / 4).step_by(block.len()) {
+        let from = &pixels[start + done * N..];
+        let count = block.len().min(from.len() / N);
+        let block = &mut block[..count];
+        block.as_flattened_mut().copy_from_slice(&from[..count * N]);
+        for (to, from) in pixels[done * 4..].chunks_exact_mut(4).zip(block) {
+            to.copy_from_slice(&rgba(*from));
+        }
+    }
+}
+
 fn png_error(error: impl fmt::Display) -> ImageError {
     ImageError::Png {
         detail: error.to_string(),
@@ -255,9 +268,9 @@ mod tests {
 
     #[test]
     fn png_expands_every_color_type() {
-        let encode = |color, depth, palette: Option<&[u8]>, data: &[u8]| {
+        let encode_row = |width, color, depth, palette: Option<&[u8]>, data: &[u8]| {
             let mut bytes = Vec::new();
-            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            let mut encoder = png::Encoder::new(&mut bytes, width, 1);
             encoder.set_color(color);
             encoder.set_depth(depth);
             if let Some(palette) = palette {
@@ -268,6 +281,8 @@ mod tests {
             writer.finish().unwrap();
             Image::from_png(&bytes).unwrap().pixels().to_vec()
         };
+        let encode =
+            |color, depth, palette, data: &[u8]| encode_row(2, color, depth, palette, data);
         use png::{BitDepth, ColorType};
         assert_eq!(
             encode(ColorType::Rgb, BitDepth::Eight, None, &[1, 2, 3, 4, 5, 6]),
@@ -295,6 +310,9 @@ mod tests {
             ),
             [40, 50, 60, 255, 10, 20, 30, 255]
         );
+        let shades: Vec<u8> = (0..200).collect();
+        let wide = encode_row(200, ColorType::Grayscale, BitDepth::Eight, None, &shades);
+        assert!(wide.chunks_exact(4).eq((0..200).map(|g| [g, g, g, 255])));
     }
 
     #[test]
