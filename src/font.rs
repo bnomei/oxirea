@@ -65,7 +65,11 @@ impl Font {
     /// Returns an error when the data is not a supported font.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, FontError> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let settings = fontdue::FontSettings::default();
+        let settings = fontdue::FontSettings {
+            // Text never asks for a glyph that no character stands for.
+            load_substitutions: false,
+            ..Default::default()
+        };
         let outlines = fontdue::Font::from_bytes(bytes, settings).map_err(|detail| FontError {
             detail: detail.to_owned(),
         })?;
