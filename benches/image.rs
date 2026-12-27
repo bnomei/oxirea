@@ -94,3 +94,20 @@ fn a_thousand_small_images(bencher: Bencher) {
         atlas
     });
 }
+
+/// A round picture with a soft rim, as most sprites are: solid inside, empty in the corners.
+#[divan::bench]
+fn packed_ball(bencher: Bencher) {
+    let image = Image::painted(EDGE, EDGE, |at| {
+        let from_middle = at - EDGE as f32 / 2.0;
+        Color::hex(0x5B8DEF).faded(120.0 - from_middle.length())
+    });
+    let image = image.unwrap();
+    bencher
+        .counter(pixels())
+        .with_inputs(|| AtlasBuilder::new(Filter::Nearest))
+        .bench_local_values(|mut atlas| {
+            atlas.add(black_box(&image)).unwrap();
+            atlas
+        });
+}

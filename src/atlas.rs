@@ -265,11 +265,13 @@ impl Page {
             if x + width > self.width {
                 break;
             }
-            let y = self.skyline[start..]
+            // Only a spot above the best one counts, so the search along the steps ends early.
+            let bound = best.map_or(limit + 1 - height, |(_, top)| top);
+            let mut under = self.skyline[start..]
                 .iter()
-                .take_while(|step| step[0] < x + width)
-                .fold(0, |lowest, step| lowest.max(step[1]));
-            if y + height <= limit && best.is_none_or(|(_, top)| y < top) {
+                .take_while(|step| step[0] < x + width);
+            let y = under.try_fold(0, |y, step| (step[1] < bound).then_some(y.max(step[1])));
+            if let Some(y) = y {
                 best = Some((start, y));
             }
         }
@@ -313,16 +315,35 @@ impl Page {
 
 /// Multiplies color by alpha, rounding to the nearest byte. Filtering and blending are only
 /// right on such pixels: a transparent neighbor then adds no color of its own.
+// Kept apart, because the compiler finds no vector instructions for it inside another loop.
+#[inline(never)]
 fn premultiply(from: &[u8], to: &mut [u8]) {
-    for (to, from) in to.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
-        let a = u32::from(from[3]);
-        // Exact for every byte pair: `(v + 128) * 257 >> 16` divides by 255 with rounding.
-        let scale = |c: u8| (((u32::from(c) * a + 128) * 257) >> 16) as u8;
-        to[0] = scale(from[0]);
-        to[1] = scale(from[1]);
-        to[2] = scale(from[2]);
+    // Eight pixels at once: first what to multiply with, then all bytes alike. ARM needs no such
+    // help, because its vector loads take channels apart.
+    let blocks = from.len() / 32 * 32 * usize::from(cfg!(not(target_arch = "aarch64")));
+    let ((from, last_from), (to, last_to)) = (from.split_at(blocks), to.split_at_mut(blocks));
+    let mut by = [255; 32];
+    for (to, from) in to.chunks_exact_mut(32).zip(from.chunks_exact(32)) {
+        for (by, from) in by.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+            by.copy_from_slice(&[from[3], from[3], from[3], 255]);
+        }
+        for ((to, &from), &by) in to.iter_mut().zip(from).zip(&by) {
+            *to = scale(from, by);
+        }
+    }
+    for (to, from) in last_to.chunks_exact_mut(4).zip(last_from.chunks_exact(4)) {
+        to[0] = scale(from[0], from[3]);
+        to[1] = scale(from[1], from[3]);
+        to[2] = scale(from[2], from[3]);
         to[3] = from[3];
     }
+}
+
+/// Multiplies two channels, exact for every pair: dividing by 255 with rounding.
+#[inline]
+fn scale(channel: u8, by: u8) -> u8 {
+    let v = u16::from(channel) * u16::from(by) + 128;
+    ((v + (v >> 8)) >> 8) as u8
 }
 
 #[cfg(test)]
