@@ -61,6 +61,8 @@ pub(crate) fn run(config: Config, start: Box<Start>) -> Result<(), RunError> {
     }
     Engine::load(&view, layer, start)?;
     app.setDelegate(Some(ProtocolObject::from_ref(&*view)));
+    // Let AppKit grant focus before the first callback without exposing the empty window.
+    window.setAlphaValue(0.0);
     window.makeKeyAndOrderFront(None);
     // SAFETY: The view responds to `step:`.
     let link = unsafe { view.displayLinkWithTarget_selector(&view, sel!(step:)) };
@@ -177,6 +179,8 @@ pub(super) struct State {
     /// Length in UTF-16 units of the text an input method is still composing.
     composing: Cell<usize>,
     visible: Cell<bool>,
+    /// Tracks the initial reveal independently of window occlusion.
+    shown: Cell<bool>,
     result: Cell<Option<Result<(), RunError>>>,
 }
 
@@ -260,6 +264,13 @@ define_class!(
         #[unsafe(method(step:))]
         fn step(&self, link: &CADisplayLink) {
             frame(self, link.targetTimestamp());
+            if !self.ivars().shown.replace(true) {
+                // Submitting the frame alone can still expose a white window for one refresh.
+                self.engine().finish();
+                if let Some(window) = self.window() {
+                    window.setAlphaValue(1.0);
+                }
+            }
         }
 
         #[unsafe(method(wake))]
@@ -548,6 +559,7 @@ impl GameView {
             mouse: RefCell::default(),
             composing: Cell::new(0),
             visible: Cell::new(true),
+            shown: Cell::new(false),
             result: Cell::new(None),
         });
         // SAFETY: `NSView` starts with `initWithFrame:`.

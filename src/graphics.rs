@@ -411,7 +411,7 @@ impl Graphics {
     }
 
     /// Waits until the GPU has painted everything handed to it.
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", target_os = "macos"))]
     pub(crate) fn finish(&mut self) {
         self.backend.finish();
     }

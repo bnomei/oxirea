@@ -341,7 +341,7 @@ pub(crate) trait Backend {
     fn end(&mut self);
 
     /// Waits until everything submitted is painted.
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", target_os = "macos"))]
     fn finish(&mut self);
 
     /// Waits for submitted work and copies a target's premultiplied RGBA bytes, top row first.

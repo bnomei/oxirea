@@ -642,7 +642,7 @@ impl Backend for Metal {
         });
     }
 
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", target_os = "macos"))]
     fn finish(&mut self) {
         if let Some(commands) = &self.streams[self.current].commands {
             commands.waitUntilCompleted();

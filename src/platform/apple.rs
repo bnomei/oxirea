@@ -90,7 +90,15 @@ impl Engine {
         self.wake();
     }
 
-    /// Drops the game and everything it loaded.
+    /// Wait for Metal to finish rendering before revealing the macOS window.
+    #[cfg(target_os = "macos")]
+    pub(super) fn finish(&self) {
+        if let Some((runner, _)) = &mut *self.running.borrow_mut() {
+            runner.graphics.finish();
+        }
+    }
+
+    /// Stop display callbacks before dropping the game and its graphics resources.
     #[cfg(target_os = "macos")]
     pub(super) fn end(&self) {
         if let Some(link) = self.link.get() {
