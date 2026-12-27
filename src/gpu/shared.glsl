@@ -127,8 +127,8 @@ float oxi_outline(uint kind, vec2 p, vec4 box) {
     }
     if (kind == OXI_POLYGON) {
         float far = length(p);
-        if (far < 0.001) {
-            return -box.x; // The middle has no angle.
+        if (far < max(box.x - box.w - 1.0, 0.001)) {
+            return -box.x; // Covered whatever the angle, which the middle does not even have.
         }
         // The angle to the middle of the nearest side.
         float turn = atan(p.x, -p.y);
@@ -151,18 +151,17 @@ float oxi_cover(float distance) {
 
 vec4 oxi_shape(uint paint, vec2 at, vec4 color, vec4 box, vec4 edge) {
     uint kind = paint & 15u;
-    if (kind == OXI_SOLID) {
+    bool crisp = (paint & OXI_CRISP) != 0u;
+    if (kind == OXI_SOLID || (crisp && box.w == 0.0)) {
         return color;
     }
     if (kind == OXI_STROKE) {
         return color * oxi_cover(abs(at.x) - box.x);
     }
     float distance = oxi_outline(kind, at, box);
-    float outer = (paint & OXI_CRISP) != 0u ? 1.0 : oxi_cover(distance);
-    if (kind >= OXI_RING || box.w == 0.0) {
-        return color * outer;
-    }
-    float inner = min(oxi_cover(distance + box.w), outer);
+    float outer = crisp ? 1.0 : oxi_cover(distance);
+    // Rings and arcs have no border and keep something else in `box.w`.
+    float inner = kind >= OXI_RING ? outer : min(oxi_cover(distance + box.w), outer);
     return color * inner + edge * (outer - inner);
 }
 
