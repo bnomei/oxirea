@@ -221,8 +221,10 @@ pub(crate) struct GlyphPage<'a> {
     /// Edge of the square page.
     pub size: u32,
     pub pixels: &'a [u8],
-    /// Rows changed since the last upload, or `None` when the page itself is new.
-    pub rows: Option<std::ops::Range<u32>>,
+    /// Areas `[left, top, width, height]` filled since the last upload.
+    pub parts: &'a [[u32; 4]],
+    /// Whether the page replaces the last one. Nobody reads outside the parts sent since then.
+    pub new: bool,
 }
 
 /// Paints recordings with one graphics API.
@@ -249,7 +251,7 @@ pub(crate) trait Backend {
     /// Compiles an effect into the next slot.
     fn create_effect(&mut self, name: &str, source: &str) -> Result<(), BackendError>;
 
-    /// Uploads glyph texels. Changed rows only add glyphs, so earlier frames stay valid.
+    /// Uploads glyph texels. New parts only add glyphs, so earlier frames stay valid.
     fn upload_glyphs(&mut self, page: GlyphPage<'_>) -> Result<(), BackendError>;
 
     /// Starts a submission. Waits when the GPU is too far behind.

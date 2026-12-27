@@ -2,7 +2,6 @@
 
 use crate::gpu::{Backend, BackendError, GlyphPage};
 use std::fmt;
-use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -228,10 +227,13 @@ struct Strike {
     known: Vec<u32>,
 }
 
+/// A row of glyphs, filled from the left.
 struct Shelf {
     y: u32,
     height: u32,
     used: u32,
+    /// How much of `used` the GPU has seen.
+    sent: u32,
 }
 
 /// Coverage of every glyph drawn so far, for all fonts and sizes.
@@ -244,8 +246,6 @@ pub(crate) struct Glyphs {
     shelves: Vec<Shelf>,
     size: u32,
     pixels: Vec<u8>,
-    /// Rows the GPU has not seen.
-    dirty: Range<u32>,
     /// Whether the GPU still has a page of another size or generation, or none at all.
     new: bool,
     full: bool,
@@ -260,7 +260,6 @@ impl Default for Glyphs {
             shelves: Vec::new(),
             size: FIRST_PAGE,
             pixels: vec![0; (FIRST_PAGE * FIRST_PAGE) as usize],
-            dirty: 0..0,
             new: true,
             full: false,
             generation: 0,
@@ -343,15 +342,23 @@ impl Glyphs {
 
     /// Sends new texels to the GPU.
     pub(crate) fn upload(&mut self, backend: &mut dyn Backend) -> Result<(), BackendError> {
-        if self.dirty.is_empty() {
+        let unseen = self
+            .shelves
+            .iter_mut()
+            .filter(|shelf| shelf.sent < shelf.used);
+        let parts = unseen.map(|shelf| {
+            let left = std::mem::replace(&mut shelf.sent, shelf.used);
+            [left, shelf.y, shelf.used - left, shelf.height]
+        });
+        let parts: Vec<_> = parts.collect();
+        if parts.is_empty() {
             return Ok(());
         }
-        let rows = (!self.new).then_some(self.dirty.clone());
-        (self.dirty, self.new) = (0..0, false);
         backend.upload_glyphs(GlyphPage {
             size: self.size,
             pixels: &self.pixels,
-            rows,
+            parts: &parts,
+            new: std::mem::take(&mut self.new),
         })
     }
 
@@ -388,6 +395,7 @@ impl Glyphs {
             y,
             height,
             used: width,
+            sent: 0,
         });
         Some([0, y])
     }
@@ -403,22 +411,19 @@ impl Glyphs {
         pixels.resize(old * old * 4, 0);
         self.pixels = pixels;
         self.new = true;
+        for shelf in &mut self.shelves {
+            shelf.sent = 0;
+        }
     }
 
     fn write(&mut self, [x, y, width]: [u32; 3], coverage: &[u8]) {
         let start = (y * self.size + x) as usize;
         let rows = coverage.chunks_exact(width as usize);
-        let bottom = y + rows.len() as u32;
         for (to, from) in self.pixels[start..]
             .chunks_mut(self.size as usize)
             .zip(rows)
         {
             to[..from.len()].copy_from_slice(from);
         }
-        self.dirty = if self.dirty.is_empty() {
-            y..bottom
-        } else {
-            self.dirty.start.min(y)..self.dirty.end.max(bottom)
-        };
     }
 }

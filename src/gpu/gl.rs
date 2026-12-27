@@ -196,7 +196,7 @@ impl Gl {
                 longest,
                 presents: false,
             };
-            this.replace_glyphs(1, &[0])?;
+            this.replace_glyphs(1)?;
             this.check("setting up")?;
             Ok(this)
         }
@@ -240,7 +240,7 @@ impl Gl {
         }
     }
 
-    fn replace_glyphs(&mut self, size: u32, pixels: &[u8]) -> Result<(), BackendError> {
+    fn replace_glyphs(&mut self, size: u32) -> Result<(), BackendError> {
         unsafe {
             let gl = &self.gl;
             gl.delete_texture(self.glyphs);
@@ -250,28 +250,7 @@ impl Gl {
             gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::R8, size, size);
             set_sampling(gl, glow::TEXTURE_2D, glow::LINEAR);
         }
-        self.write_glyphs(size, 0..size, pixels);
-        self.check("uploading glyphs")
-    }
-
-    /// `rows` may be empty.
-    fn write_glyphs(&self, size: u32, rows: std::ops::Range<u32>, pixels: &[u8]) {
-        let row = size as usize;
-        let part = &pixels[rows.start as usize * row..rows.end as usize * row];
-        unsafe {
-            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.glyphs));
-            self.gl.tex_sub_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                0,
-                rows.start as i32,
-                size as i32,
-                rows.len() as i32,
-                glow::RED,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(part)),
-            );
-        }
+        Ok(())
     }
 
     /// Makes sure `count` quads can be drawn with the shared index buffer.
@@ -432,13 +411,32 @@ impl Backend for Gl {
     }
 
     fn upload_glyphs(&mut self, page: GlyphPage<'_>) -> Result<(), BackendError> {
-        match page.rows {
-            None => self.replace_glyphs(page.size, page.pixels),
-            Some(rows) => {
-                self.write_glyphs(page.size, rows, page.pixels);
-                self.check("uploading glyphs")
-            }
+        if page.new {
+            self.replace_glyphs(page.size)?;
         }
+        unsafe {
+            let gl = &self.gl;
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.glyphs));
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, page.size as i32);
+            for part in page.parts {
+                let start = (part[1] * page.size + part[0]) as usize;
+                let end = start + ((part[3] - 1) * page.size + part[2]) as usize;
+                let [x, y, width, height] = part.map(|edge| edge as i32);
+                gl.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    x,
+                    y,
+                    width,
+                    height,
+                    glow::RED,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&page.pixels[start..end])),
+                );
+            }
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+        }
+        self.check("uploading glyphs")
     }
 
     fn begin(&mut self) {}

@@ -210,8 +210,8 @@ fn size(width: usize, height: usize) -> MTLSize {
     }
 }
 
-fn origin(y: usize) -> MTLOrigin {
-    MTLOrigin { x: 0, y, z: 0 }
+fn origin(x: usize, y: usize) -> MTLOrigin {
+    MTLOrigin { x, y, z: 0 }
 }
 
 impl Metal {
@@ -283,13 +283,12 @@ impl Metal {
             .ok_or_else(|| lacking("memory left"))
     }
 
-    /// Copies `height` rows onto one page, beginning at row `y`, after all work submitted so
-    /// far. Rows that `texels` is too short for become transparent.
+    /// Copies `height` rows onto one page after all work submitted so far. Rows that `texels` is
+    /// too short for become transparent.
     fn upload(
         &self,
         onto: &ProtocolObject<dyn MTLTexture>,
         page: usize,
-        y: usize,
         height: usize,
         stride: usize,
         texels: &[u8],
@@ -303,7 +302,7 @@ impl Metal {
         unsafe {
             blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                 &buffer, 0, stride, stride * height, size(onto.width(), height),
-                onto, page, 0, origin(y),
+                onto, page, 0, origin(0, 0),
             );
         }
         blit.endEncoding();
@@ -493,7 +492,7 @@ impl Backend for Metal {
             for page in 0..desc.layers as usize {
                 let texels = pages.get(page).map_or(&[][..], Vec::as_slice);
                 let texels = &texels[..texels.len().min(stride * height)];
-                self.upload(&texture, page, 0, height, stride, texels)?;
+                self.upload(&texture, page, height, stride, texels)?;
             }
             self.put(slot, texture, desc);
             Ok(())
@@ -530,19 +529,37 @@ impl Backend for Metal {
 
     fn upload_glyphs(&mut self, page: GlyphPage<'_>) -> Result<(), BackendError> {
         autoreleasepool(|_| {
-            let edge = page.size as usize;
-            let rows = match page.rows {
-                Some(rows) => rows.start as usize..rows.end as usize,
-                None => {
-                    self.glyphs = glyph_texture(&self.device, page.size)?;
-                    0..edge
-                }
-            };
-            if rows.is_empty() {
-                return Ok(());
+            if page.new {
+                self.glyphs = glyph_texture(&self.device, page.size)?;
             }
-            let texels = &page.pixels[rows.start * edge..rows.end * edge];
-            self.upload(&self.glyphs, 0, rows.start, rows.len(), edge, texels)
+            let mut texels = Vec::new();
+            for part in page.parts {
+                let [x, y, width, height] = part.map(|edge| edge as usize);
+                let rows = page.pixels.chunks_exact(page.size as usize);
+                for row in rows.skip(y).take(height) {
+                    texels.extend_from_slice(&row[x..x + width]);
+                }
+            }
+            let buffer = self.buffer(texels.len())?;
+            copy(&texels, &buffer, 0);
+            let commands = self.commands()?;
+            let blit = commands
+                .blitCommandEncoder()
+                .ok_or_else(|| lacking("encoder"))?;
+            let mut start = 0;
+            for part in page.parts {
+                let [x, y, width, height] = part.map(|edge| edge as usize);
+                unsafe {
+                    blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                        &buffer, start, width, width * height, size(width, height),
+                        &self.glyphs, 0, 0, origin(x, y),
+                    );
+                }
+                start += width * height;
+            }
+            blit.endEncoding();
+            commands.commit();
+            Ok(())
         })
     }
 
@@ -645,7 +662,7 @@ impl Backend for Metal {
             let mut pixels = vec![0; total];
             unsafe {
                 blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
-                    from, 0, 0, origin(0), size(width, height), &buffer, 0, row, total,
+                    from, 0, 0, origin(0, 0), size(width, height), &buffer, 0, row, total,
                 );
                 blit.endEncoding();
                 commands.commit();

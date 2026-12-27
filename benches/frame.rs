@@ -108,6 +108,24 @@ fn draw_calls(bencher: Bencher, count: usize) {
     });
 }
 
+/// A title that zooms in over 60 frames, so every frame needs letters of a new size.
+#[divan::bench]
+fn zooming_title(bencher: Bencher) {
+    let (font, mut scene) = (font(), Scene::new());
+    bencher
+        .with_inputs(|| stage().0)
+        .bench_local_values(|mut stage| {
+            for step in 0..60 {
+                let size = 20.0 + step as f32;
+                scene.clear();
+                scene.text(&font, "Level complete!", (100.0, 300.0), size, Color::WHITE);
+                show(&mut stage, &scene);
+                stage.finish();
+            }
+            stage
+        });
+}
+
 /// A menu that nobody touches, recorded again every frame.
 #[divan::bench]
 fn resting_menu(bencher: Bencher) {

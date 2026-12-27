@@ -707,6 +707,18 @@ fn letters_that_come_later_join_the_ones_already_known() {
 }
 
 #[test]
+fn letters_outlast_a_page_that_grows() {
+    let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
+    let (mut stage, mut word, mut others) = (stage(), Scene::new(), Scene::new());
+    word.text(&font, "aW", (4.0, 40.0), 24.0, INK);
+    let before = show(&mut stage, &word);
+    // Large enough that a page of 512 pixels cannot hold them.
+    others.text(&font, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", (0.0, 60.0), 200.0, INK);
+    show(&mut stage, &others);
+    assert_eq!(show(&mut stage, &word), before);
+}
+
+#[test]
 fn huge_and_stretched_letters_keep_their_place() {
     let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
     let ink = |size: f32, world: Rect| {
