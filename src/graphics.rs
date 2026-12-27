@@ -577,11 +577,15 @@ impl Canvas<'_> {
                 sort(&tape.runs, &mut order, &mut graphics.spare);
                 for &key in &order {
                     let run = &tape.runs[key as u32 as usize];
-                    last = graphics.copy(tape, run, last, &lens, onto, &mut recording);
+                    if !join(tape, run, last, &mut recording) {
+                        last = graphics.copy(tape, run, &lens, onto, &mut recording);
+                    }
                 }
             } else {
                 for run in &tape.runs {
-                    last = graphics.copy(tape, run, last, &lens, onto, &mut recording);
+                    if !join(tape, run, last, &mut recording) {
+                        last = graphics.copy(tape, run, &lens, onto, &mut recording);
+                    }
                 }
             }
             graphics.sorted = order;
@@ -688,28 +692,17 @@ fn pixels([from, to]: [Vec2; 2], edges: [u32; 4]) -> Option<[u32; 4]> {
 }
 
 impl Graphics {
-    /// Copies one run of a scene into the recording of an attachment. Returns the run whose
-    /// batch the next one may join, to be handed back as `last`.
+    /// Copies one run of a scene into the recording of an attachment. Returns the run if the
+    /// next one may [`join`] its batch.
     fn copy<'t>(
         &mut self,
         tape: &'t Tape,
         run: &'t Run,
-        last: Option<&'t Run>,
         lens: &Lens,
         onto: Attachment,
         recording: &mut Recording,
     ) -> Option<&'t Run> {
         let (first, count) = (run.first as usize, run.count as usize);
-        // Neighbors in a sorted scene mostly differ in their order alone.
-        if let (Some(last), Some(batch)) = (last, recording.batches.last_mut()) {
-            let fits = run.texture.is_none() || run.texture == last.texture;
-            if run.kind == last.kind && fits && run.clip == last.clip {
-                let items = &tape.instances[first..first + count];
-                recording.instances.extend_from_slice(items);
-                batch.count += run.count;
-                return Some(last);
-            }
-        }
         let scissor = lens.scissor(run.clip)?;
         let texture = match run.texture {
             None => None,
@@ -788,7 +781,7 @@ impl Graphics {
                     texture: None,
                     ..*run
                 };
-                self.copy(tape, &single, None, lens, onto, recording);
+                self.copy(tape, &single, lens, onto, recording);
             }
         }
     }
@@ -849,6 +842,28 @@ fn nearest(at: Vec2) -> Vec2 {
     // Halves go up instead, or two letters half a pixel off would drift apart.
     let up = |even: f32, at: f32| if at - even == 0.5 { even + 1.0 } else { even };
     Vec2::new(up(even.x, at.x), up(even.y, at.y))
+}
+
+/// Adds a run to the batch of the one before it, `last`, if they differ in their order alone.
+/// Neighbors in a sorted scene mostly do.
+// Inlined, because most runs of a sorted scene are a single item and a call costs more than that.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn join(tape: &Tape, run: &Run, last: Option<&Run>, recording: &mut Recording) -> bool {
+    let (Some(last), Some(batch)) = (last, recording.batches.last_mut()) else {
+        return false;
+    };
+    let fits = run.texture.is_none() || run.texture == last.texture;
+    if run.kind != last.kind || !fits || run.clip != last.clip {
+        return false;
+    }
+    let first = run.first as usize;
+    match &tape.instances[first..first + run.count as usize] {
+        [item] => recording.instances.push(*item),
+        items => recording.instances.extend_from_slice(items),
+    }
+    batch.count += run.count;
+    true
 }
 
 /// Joins `batch` to the last one when a single draw call can paint both.
