@@ -365,14 +365,15 @@ impl View for GameView {
 
     fn serve(&self, host: &mut Host) {
         host.resize = None;
-        let board = UIPasteboard::generalPasteboard();
+        // Looked up only when needed, because that alone takes iOS longer than drawing a scene.
         if let Some(text) = host.copied.take() {
+            let board = UIPasteboard::generalPasteboard();
             // SAFETY: The text is a string.
             unsafe { board.setString(Some(&NSString::from_str(&text))) };
         }
         if std::mem::take(&mut host.paste) {
             // SAFETY: Reading has no requirements. It waits while iOS asks for permission.
-            let text = unsafe { board.string() };
+            let text = unsafe { UIPasteboard::generalPasteboard().string() };
             self.engine()
                 .push(Event::Pasted(text.map(|text| text.to_string())));
         }
