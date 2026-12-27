@@ -84,8 +84,8 @@ pub(crate) fn run(config: Config, start: Box<Start>) -> Result<(), RunError> {
             Next::Rest(time) => time.map(|time| began + time),
             Next::Continue => None,
         };
-        // Presenting blocks for most of a refresh when the driver waits for the display. When
-        // it did not, a fast mouse must not make more frames than the display can show.
+        // Rate-limit frames when presentation does not block for display refresh, so frequent
+        // pointer events cannot exceed the display's refresh rate.
         earliest = began;
         if !painted || began.elapsed() < window.refresh / 2 {
             earliest += window.refresh;
@@ -97,7 +97,7 @@ fn system(error: impl std::fmt::Display) -> RunError {
     RunError::System(error.to_string())
 }
 
-/// Interned names of the protocols a window speaks.
+/// Interned X11 protocol and property names.
 struct Atoms {
     protocols: c_ulong,
     delete: c_ulong,
@@ -118,7 +118,8 @@ struct Window {
     atoms: Atoms,
     /// Turns keys into text, with dead keys and input methods where the system has them.
     typing: Option<xlib::XIC>,
-    /// When the input method took each key code going down or up. It may hand the key back.
+    /// Timestamps of key presses and releases filtered by the input method, for deduplication
+    /// if the same event is returned later.
     taken: HashMap<(c_uint, bool), xlib::Time>,
     /// Pixels.
     size: [u32; 2],
@@ -126,10 +127,10 @@ struct Window {
     refresh: Duration,
     mouse: Mouse,
     held: Vec<Key>,
-    /// What the game copied last, even when another program owns the clipboard by now.
+    /// Last text copied by the game. This does not imply current X11 selection ownership.
     copied: Option<String>,
     visible: bool,
-    /// The system lost part of the picture.
+    /// Whether the window contents need repainting.
     exposed: bool,
 }
 
@@ -150,8 +151,7 @@ impl Drop for Window {
     }
 }
 
-/// Requests can fail when another program's window disappears. That is no reason to exit, which
-/// is what Xlib does by default.
+/// Suppresses Xlib's default termination on errors, including requests to destroyed windows.
 unsafe extern "C" fn ignore_error(_: *mut xlib::Display, _: *mut xlib::XErrorEvent) -> c_int {
     0
 }
@@ -350,12 +350,12 @@ impl Window {
             while (self.x.XPending)(self.display) > 0 {
                 let mut event: xlib::XEvent = std::mem::zeroed();
                 (self.x.XNextEvent)(self.display, &mut event);
-                // The input method erases the key code of what it takes.
+                // Preserve the key code before the input method filters and modifies the event.
                 let key = event.key;
                 if (self.x.XFilterEvent)(&mut event, 0) == xlib::False {
                     self.read_event(&mut event, events);
                 } else if let kind @ (xlib::KeyPress | xlib::KeyRelease) = key.type_ {
-                    // Part of a letter, but still a key.
+                    // Filtered text-composition events still report physical key changes.
                     let down = kind == xlib::KeyPress;
                     self.taken.insert((key.keycode, down), key.time);
                     self.key(&key, down, events);
@@ -436,7 +436,8 @@ impl Window {
                 xlib::Expose => self.exposed = true,
                 xlib::UnmapNotify => self.show(false, events),
                 xlib::MapNotify => self.show(true, events),
-                // Desktops with live previews keep minimized windows mapped and say so here.
+                // Desktops with live previews report minimization through window state
+                // while keeping the window mapped.
                 xlib::PropertyNotify if event.property.atom == self.atoms.state => {
                     let hidden = self.has_state(self.atoms.hidden);
                     self.show(!hidden, events);
@@ -463,7 +464,7 @@ impl Window {
         }
     }
 
-    /// Loads what the touchscreen says. Returns whether there is such data, which must be freed.
+    /// Loads XInput event data. Returns whether data was loaded and must be freed.
     ///
     /// # Safety
     ///
@@ -481,7 +482,7 @@ impl Window {
             xinput2::XI_TouchBegin => PointerPhase::Down,
             xinput2::XI_TouchUpdate => PointerPhase::Move,
             xinput2::XI_TouchEnd => PointerPhase::Up,
-            // The mouse cursor follows the first finger. That is no mouse.
+            // Ignore pointer motion emulated from touch to avoid duplicate mouse events.
             _ if input.flags & xinput2::XIPointerEmulated != 0 => return,
             _ => return self.mouse.moved(position, events),
         };
@@ -542,7 +543,7 @@ impl Window {
         let look_up = self.x.Xutf8LookupString;
         // SAFETY: The buffer is as large as stated, and the input context is alive.
         let written = unsafe { look_up(typing, event, buffer, room, &mut symbol, &mut status) };
-        // Longer texts do not fit, and then `written` is the room they need.
+        // On buffer overflow, `written` is the required size; discard text that does not fit.
         let bytes = bytes.get(..written as usize).unwrap_or(&[]);
         let text = String::from_utf8_lossy(bytes);
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -667,7 +668,7 @@ impl Window {
     }
 }
 
-/// Asks for touches when the server knows them.
+/// Subscribes to touch and pointer motion events when the server supports XInput 2.2.
 ///
 /// # Safety
 ///
@@ -713,7 +714,7 @@ unsafe fn touchscreen(
     })
 }
 
-/// Pixels per point from the desktop's font resolution, the setting every toolkit follows.
+/// Pixels per point derived from the desktop's `Xft.dpi` resource.
 ///
 /// # Safety
 ///
@@ -743,7 +744,7 @@ unsafe fn refresh(display: *mut xlib::Display, root: c_ulong) -> Duration {
         // SAFETY: The configuration is checked and freed.
         unsafe {
             let (mut event, mut error, mut config) = (0, 0, ptr::null_mut());
-            // The library crashes when it asks a server that does not know the extension.
+            // Querying screen information without server support for XRandR can crash.
             if (x.XRRQueryExtension)(display.cast(), &mut event, &mut error) != xlib::False {
                 config = (x.XRRGetScreenInfo)(display.cast(), root);
             }

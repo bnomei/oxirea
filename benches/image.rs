@@ -1,4 +1,4 @@
-//! Making pictures: painting them in code and packing them for the GPU.
+//! Image generation, PNG decoding, and atlas packing benchmarks.
 
 use divan::counter::BytesCount;
 use divan::{black_box, Bencher};
@@ -14,7 +14,6 @@ fn pixels() -> BytesCount {
     BytesCount::new(EDGE * EDGE * 4)
 }
 
-/// A button like Zwirn's: rounded, lit from the upper left, with a soft rim.
 #[divan::bench]
 fn painted_button(bencher: Bencher) {
     let (light, dark) = (Color::hex(0x5B8DEF), Color::hex(0x1B3A7A));
@@ -36,7 +35,7 @@ fn mixed_colors(bencher: Bencher) {
     });
 }
 
-/// A picture without transparency, as most backgrounds are stored.
+/// Decode RGB input that requires expansion to RGBA.
 #[divan::bench]
 fn opaque_png(bencher: Bencher) {
     let mut bytes = Vec::new();
@@ -95,7 +94,7 @@ fn a_thousand_small_images(bencher: Bencher) {
     });
 }
 
-/// A round picture with a soft rim, as most sprites are: solid inside, empty in the corners.
+/// Pack opaque, translucent, and transparent pixels into the same atlas.
 #[divan::bench]
 fn packed_ball(bencher: Bencher) {
     let image = Image::painted(EDGE, EDGE, |at| {

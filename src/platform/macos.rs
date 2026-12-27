@@ -1,4 +1,4 @@
-//! A window on macOS.
+//! AppKit window lifecycle, input translation, and Metal presentation on macOS.
 #![allow(unsafe_code)]
 
 use super::apple::{frame, frame_now, Engine, View};
@@ -28,13 +28,13 @@ use objc2_foundation::{
 use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use std::cell::{Cell, RefCell};
 
-/// Points a wheel without fine steps scrolls per line.
+/// Points per scroll line for devices without precise scrolling deltas.
 const LINE: f64 = 10.0;
 
 pub(crate) fn run(config: Config, start: Box<Start>) -> Result<(), RunError> {
     let mtm = MainThreadMarker::new()
         .ok_or_else(|| RunError::System(String::from("`run` belongs on the main thread")))?;
-    // Holding a key then repeats it instead of offering accents.
+    // Prefer key repeat to the macOS accent picker.
     let off = NSNumber::new_bool(false);
     let defaults = NSDictionary::<NSString, AnyObject>::from_slices(
         &[ns_string!("ApplePressAndHoldEnabled")],
@@ -99,7 +99,6 @@ fn window(mtm: MainThreadMarker, size: NSSize, title: &str, view: &GameView) -> 
     window
 }
 
-/// The commands every Mac app has.
 fn menu(mtm: MainThreadMarker, title: &str, view: &GameView) -> Retained<NSMenu> {
     let bar = NSMenu::new(mtm);
     let add = |title: &str, items: &[(&str, Sel, &str)]| {
@@ -158,7 +157,7 @@ define_class!(
     struct App;
 
     impl App {
-        /// While Command is held, AppKit keeps key releases to itself and keys would stay down.
+        /// Forward key releases that AppKit suppresses while Command is held.
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
             let command = event.modifierFlags().contains(NSEventModifierFlags::Command);
@@ -208,8 +207,7 @@ define_class!(
             true
         }
 
-        /// The Dock or the end of the session. Refusing would keep the user logged in, so the
-        /// process ends right here once the game agrees.
+        /// AppKit can terminate the process without returning from `run` on logout or Dock quit.
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             self.ask_to_close();
@@ -534,7 +532,7 @@ impl View for GameView {
         self.ivars().result.set(Some(result));
         let app = NSApplication::sharedApplication(self.mtm());
         app.stop(None);
-        // The loop notices only after another event.
+        // AppKit checks the stop request after dispatching an event.
         let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
             NSEventType::ApplicationDefined,
             NSPoint::ZERO,
@@ -589,8 +587,7 @@ impl GameView {
         self.layer()?.downcast().ok()
     }
 
-    /// Shows the game at a new size. While the user drags an edge, the picture has to change in
-    /// step with the window.
+    /// During live resize, present the frame in the same transaction as the window change.
     fn redraw(&self) {
         if let (Some(layer), Some(window)) = (self.metal_layer(), self.window()) {
             layer.setContentsScale(window.backingScaleFactor());
@@ -671,7 +668,7 @@ fn is_down(code: u16, flags: usize) -> Option<bool> {
     Some(flags & if sided { this } else { either } != 0)
 }
 
-/// The key at a virtual key code of `Carbon/HIToolbox/Events.h`.
+/// Maps virtual key codes from `Carbon/HIToolbox/Events.h`.
 fn key(code: u16) -> Option<Key> {
     use Key::*;
     Some(match code {

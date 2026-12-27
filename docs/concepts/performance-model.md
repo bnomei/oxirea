@@ -1,8 +1,5 @@
 # Performance model
 
-An idle menu, a scrolling map, and an animated character each benefit from a different kind of
-reuse. Choose what to keep based on the work you want to avoid.
-
 | Situation | Reuse | Work that still runs |
 | --- | --- | --- |
 | A menu waits for input | Return `Flow::Wait` | The next event, window change, or wake request can trigger a frame |
@@ -24,9 +21,9 @@ recording with the last valid one, including the clear color and versions of sam
 It compares commands rather than reading pixels back from the GPU. A changed target can therefore
 trigger a window repaint even when the sprite that displays it has not moved.
 
-A scene that nobody changed, drawn again with the same camera, is neither copied nor compared,
-however large it is. That holds for the scenes at the start of a canvas: after the first one that
-differs, the rest are copied again. So draw what rests before what moves, each in its own scene.
+When draw order permits, draw a static map first and moving actors in a separate scene afterward.
+Oxirea reuses recorded geometry from the start of a canvas until a scene, camera, or resource
+generation changes. It rebuilds that draw and all subsequent draws.
 
 Request a [cached target](../../src/examples/tier_c/c03_targets.rs) before any target that samples
 it. Record its contents each frame you display it. The cache saves repeated rendering when the
@@ -53,11 +50,11 @@ items share a draw call.
 
 `Scene::clear` retains capacity. The [allocation test](../../tests/allocation.rs) checks a warmed
 workload with reusable buffers. Larger scenes, new glyphs, and new resources can still allocate.
-A camera that moves over a large scene copies only what it may show. From the second frame on, a
-scene that did not change knows what each block of 64 neighboring sprites and shapes covers, and
-blocks out of view are left out. So record a map in chunks or columns rather than in random order.
-Strokes, text, effects and scenes recorded anew are always copied whole. The `wide_level`
-benchmark pans over ten screens of tiles.
+
+When the camera moves over a retained scene, Oxirea can skip blocks of 64 consecutive sprites
+or shapes outside the clip rectangle. This applies to runs of at least 128 instances. Record
+nearby tiles together so more blocks fit entirely outside the view. Text, strokes, and effects
+do not use this optimization. The `wide_level` benchmark pans over ten screens of tiles.
 
 Atlas pages and render targets use four bytes per pixel for color data. A 2048 × 2048 page
 uses 16 MiB. Release unused resources with `Graphics::unload` or `Graphics::destroy_target`.
@@ -91,6 +88,21 @@ These historical medians come from an M4 MacBook Air with macOS 27.2 and Rust 1.
 | Match a tap against 5,000 zones | 13 µs |
 | Process an unchanged menu frame | 5 µs |
 
-The [README comparison](../../README.md#performance) measures whole-process CPU time in a
-windowed application. The repository benchmarks isolate individual operations and do not run
-Macroquad. Adding their medians cannot reproduce the windowed measurement.
+## Windowed measurements
+
+These comparisons measure process CPU time, not GPU time or elapsed frame time. The repository
+benchmarks above isolate individual operations and do not run Macroquad.
+
+At 1280 × 720 and 60 Hz, moving sprites used the following CPU time per frame on the M4
+MacBook Air. The comparison used Macroquad 0.4 with Miniquad 0.4.11.
+
+| Moving sprites | Oxirea (Metal) | Macroquad (Metal) | Macroquad (OpenGL) |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 1.11 ms | 1.55 ms | 2.08 ms |
+| 10,000 | 1.37 ms | 4.08 ms | 4.17 ms |
+
+In three Linux games using Mesa software rendering, median idle CPU use ranged from 468–985%
+with continuous rendering in Macroquad and 0.0–1.5% with event-driven updates in Oxirea 0.1.1.
+Each median covers three alternating release runs. One logical core is 100%; 0.0% means no CPU
+use registered during the sample. This comparison measures the cost of drawing idle frames,
+not renderer throughput at matched frame rates.

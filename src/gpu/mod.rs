@@ -1,8 +1,7 @@
 //! The contract between recorded frames and a graphics API.
 //!
-//! A backend owns GPU copies of textures and paints complete [`Recording`]s. It never sees the
-//! public API: slots are live, ranges are in bounds and scissors lie inside their attachment,
-//! because [`Graphics`](crate::Graphics) guarantees it.
+//! A backend owns GPU textures and paints complete [`Recording`]s. [`Graphics`](crate::Graphics)
+//! guarantees live slots, in-bounds ranges and scissor rectangles inside the attachment.
 //!
 //! Attachments and textures both have their origin at the top left. Any flip an API needs stays
 //! inside its backend.
@@ -18,7 +17,7 @@ pub(crate) mod metal;
 
 use crate::scene::Edition;
 
-/// Shader functions both backends compile, in the part of GLSL that Metal shares.
+/// Shader functions written in the common subset of GLSL and Metal.
 pub(crate) const SHARED_SHADER: &str = include_str!("shared.glsl");
 
 /// One sprite, glyph or shape. The vertex shader turns it into four corners.
@@ -47,7 +46,7 @@ pub(crate) struct Vertex {
     pub at: [f32; 2],
     /// Texel on the page, or the offset from the middle of a stroke.
     pub texel: [f32; 2],
-    /// Texel rectangle the picture may not leave.
+    /// Texel bounds for sampling a picture, or the packed half-width of a stroke.
     pub bounds: [u16; 4],
     /// Straight-alpha color.
     pub color: [u8; 4],
@@ -77,12 +76,12 @@ pub(crate) type TextureSlot = u32;
 /// Dense index of a compiled effect.
 pub(crate) type EffectSlot = u32;
 
-/// How a picture looks between its pixels.
+/// How to sample a picture between texel centers.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Filter {
-    /// Hard pixel edges, for pixel art.
+    /// Use the nearest texel to preserve hard pixel edges.
     Nearest,
-    /// Smooth, for painted art and photographs.
+    /// Interpolate between neighboring texels for smooth scaling.
     Linear,
 }
 
@@ -106,7 +105,7 @@ pub(crate) enum Attachment {
 pub(crate) enum Kind {
     /// `count` instances from [`Recording::instances`].
     Instances,
-    /// Instances painted by a game's effect, with as many entries in [`Recording::params`].
+    /// Effect instances, each with one entry in [`Recording::params`].
     Effect(EffectSlot),
     /// `count` groups of four corners from [`Recording::vertices`].
     Quads,
@@ -137,7 +136,7 @@ pub(crate) struct Batch {
     pub params: u32,
 }
 
-/// All that decides what drawing a scene adds to a recording.
+/// Cache key for reusing a scene's recorded draw data at the same position in draw order.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct Source {
     pub scene: Edition,
@@ -145,13 +144,13 @@ pub(crate) struct Source {
     pub view: [f32; 4],
     /// Edges of the viewport in pixels.
     pub edges: [u32; 4],
-    /// Changes when a picture comes or goes.
+    /// Changes when pictures are added or removed, not when a target is repainted.
     pub textures: u32,
-    /// As in [`Recording::glyphs`].
+    /// Glyph page generation at draw time.
     pub glyphs: u32,
 }
 
-/// One scene drawn onto a recording, and how much the recording held afterwards.
+/// Buffer lengths after one scene, used to truncate a recording at a scene boundary.
 #[derive(Copy, Clone, Debug)]
 struct Draw {
     source: Source,
@@ -159,7 +158,7 @@ struct Draw {
     vertices: usize,
     params: usize,
     batches: usize,
-    /// The last batch, which the next scene may join.
+    /// Snapshot before a later scene can extend the last batch in place.
     last: Option<Batch>,
 }
 
@@ -168,28 +167,26 @@ struct Draw {
 pub(crate) struct Recording {
     /// Attachment size in pixels.
     pub size: [u32; 2],
-    /// Premultiplied color everything starts from.
+    /// Premultiplied clear color.
     pub clear: [f32; 4],
-    /// Changes when glyph texels are handed out anew.
+    /// Glyph page generation. Reassigning texels invalidates earlier recordings.
     pub glyphs: u32,
     pub instances: Vec<Instance>,
     pub vertices: Vec<Vertex>,
     pub params: Vec<[f32; 4]>,
     pub batches: Vec<Batch>,
-    /// The scenes it consists of.
     draws: Vec<Draw>,
-    /// How many of them were drawn again since the restart. The others are left over.
+    /// Number of consecutive draws confirmed for this frame, including newly recorded draws.
     kept: usize,
 }
 
 impl Recording {
-    /// Starts over. What was recorded stays for scenes that are drawn again unchanged, until
-    /// [`cut`](Self::cut).
+    /// Starts a frame without clearing the previous draws. Only a matching prefix is reusable.
     pub(crate) fn restart(&mut self, size: [u32; 2], clear: [f32; 4]) {
         (self.size, self.clear, self.kept) = (size, clear, 0);
     }
 
-    /// Whether the next scene is already here from the last time, so nothing needs copying.
+    /// Advances past the next cached draw only if its source matches.
     pub(crate) fn keep(&mut self, source: &Source) -> bool {
         let next = self.draws.get(self.kept);
         let same = next.is_some_and(|draw| draw.source == *source);
@@ -197,12 +194,12 @@ impl Recording {
         same
     }
 
-    /// Whether a scene is part of the recording, whatever its camera.
+    /// Checks for this scene edition regardless of camera.
     pub(crate) fn has(&self, scene: Edition) -> bool {
         self.draws.iter().any(|draw| draw.source.scene == scene)
     }
 
-    /// Forgets what was left over but keeps its memory.
+    /// Discards unconfirmed draws and restores the last retained batch to its original length.
     pub(crate) fn cut(&mut self) {
         self.draws.truncate(self.kept);
         let end = self.draws.last();
@@ -215,7 +212,7 @@ impl Recording {
         }
     }
 
-    /// Notes that what was added since [`cut`](Self::cut) came from `source`.
+    /// Saves the scene boundary after appending a draw for `source`.
     pub(crate) fn sign(&mut self, source: Source) {
         self.draws.push(Draw {
             source,
@@ -228,8 +225,9 @@ impl Recording {
         self.kept = self.draws.len();
     }
 
-    /// Whether both would paint the same pixels. Compares the bytes of what does not come from
-    /// the same scenes, so a NaN equals itself.
+    /// Checks whether repainting can be skipped. Matching sources imply identical draw data,
+    /// but batches still need comparison because render targets can change independently.
+    /// The remaining draw data must match byte for byte, including NaN bit patterns.
     pub(crate) fn matches(&self, other: &Self) -> bool {
         let both = self.draws.iter().zip(&other.draws);
         let alike = both.take_while(|(draw, other)| draw.source == other.source);
@@ -246,12 +244,11 @@ impl Recording {
     }
 }
 
-/// Compares bytes, the last few first. What moves is mostly drawn above what stands still, so
-/// a frame that changed shows it there.
+/// Check the last 4 KiB first: moving objects often draw after static backgrounds.
 fn same<T: Plain>(some: &[T], others: &[T]) -> bool {
     let (some, others) = (bytes_of(some), bytes_of(others));
     if some.len() != others.len() || some.is_empty() {
-        // Comparing no bytes at the address of a list that never held any is slow with AVX-512.
+        // Avoid the AVX-512 comparison overhead for empty slices.
         return some.len() == others.len();
     }
     let rest = some.len().saturating_sub(4096);
@@ -278,7 +275,7 @@ unsafe impl Plain for Vertex {}
 #[allow(unsafe_code)]
 unsafe impl Plain for [f32; 4] {}
 
-/// The memory of `items`.
+/// Borrows the initialized bytes of `items` without copying.
 #[allow(unsafe_code)]
 pub(crate) fn bytes_of<T: Plain>(items: &[T]) -> &[u8] {
     // SAFETY: `Plain` promises initialized bytes, and the length covers exactly the slice.
@@ -289,14 +286,14 @@ pub(crate) fn bytes_of<T: Plain>(items: &[T]) -> &[u8] {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BackendError(pub String);
 
-/// Coverage texels of every glyph, one byte each.
+/// Row-major glyph coverage, one byte per texel.
 pub(crate) struct GlyphPage<'a> {
     /// Edge of the square page.
     pub size: u32,
     pub pixels: &'a [u8],
     /// Areas `[left, top, width, height]` filled since the last upload.
     pub parts: &'a [[u32; 4]],
-    /// Whether the page replaces the last one. Nobody reads outside the parts sent since then.
+    /// Replace the GPU page before uploading. Only regions uploaded since replacement are sampled.
     pub new: bool,
 }
 
@@ -324,7 +321,7 @@ pub(crate) trait Backend {
     /// Compiles an effect into the next slot.
     fn create_effect(&mut self, name: &str, source: &str) -> Result<(), BackendError>;
 
-    /// Uploads glyph texels. New parts only add glyphs, so earlier frames stay valid.
+    /// Uploads changed regions. Incremental uploads never overwrite glyphs used by earlier frames.
     fn upload_glyphs(&mut self, page: GlyphPage<'_>) -> Result<(), BackendError>;
 
     /// Starts a submission. Waits when the GPU is too far behind.
@@ -337,7 +334,7 @@ pub(crate) trait Backend {
         recording: &Recording,
     ) -> Result<bool, BackendError>;
 
-    /// Hands the painted passes to the GPU and shows the window if it was among them.
+    /// Submits all passes and presents the window if it was painted.
     fn end(&mut self);
 
     /// Waits until everything submitted is painted.
@@ -348,7 +345,7 @@ pub(crate) trait Backend {
     fn read_target(&mut self, slot: TextureSlot) -> Result<Vec<u8>, BackendError>;
 }
 
-/// The part of a shader error that names the game's line, or the whole text.
+/// Keeps lines containing `error`, falling back to the full log for other driver formats.
 pub(crate) fn shader_error(name: &str, log: &str) -> BackendError {
     let mut lines = log.lines().filter(|line| line.contains("error"));
     let detail = match lines.next() {

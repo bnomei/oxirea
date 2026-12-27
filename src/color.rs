@@ -60,12 +60,12 @@ impl Color {
     /// Blends each channel towards `other`. An `amount` of zero returns `self`.
     #[inline]
     pub fn mix(self, other: Self, amount: f32) -> Self {
-        // Whole numbers from here on: turning one float into an integer is cheaper than four.
+        // Convert the blend factor once to 16-bit fixed point for all four channels.
         let amount = (amount.clamp(0.0, 1.0) * 65536.0) as i32 as u64;
-        // Two channels at a time, each with 32 bits to itself.
+        // Pack two channels into separate 32-bit lanes.
         let pair = |low: u8, high: u8| u64::from(low) | u64::from(high) << 32;
         let blend = |from: u64, to: u64| {
-            // A channel that falls borrows from the one above and gives it back in the sum.
+            // Wrapping addition cancels the cross-lane borrow when a channel decreases.
             let change = to.wrapping_sub(from).wrapping_mul(amount);
             let sum = (from << 16).wrapping_add(change) + 0x8000_0000_8000;
             let [_, _, low, _, _, _, high, _] = sum.to_le_bytes();
@@ -81,7 +81,7 @@ impl Color {
         [self.r, self.g, self.b, self.a]
     }
 
-    /// Unit channels with color multiplied by alpha, as a render pass clears to.
+    /// Premultiplied unit channels for the render pass clear color.
     pub(crate) fn premultiplied(self) -> [f32; 4] {
         let unit = |channel: u8| f32::from(channel) / 255.0;
         let a = unit(self.a);
@@ -89,8 +89,7 @@ impl Color {
     }
 }
 
-/// Rounds without a library call on any processor. The cast keeps the result in range and turns
-/// NaN into zero.
+/// Rounds to the nearest byte, saturating out-of-range values and mapping NaN to zero.
 #[inline]
 fn nearest(channel: f32) -> u8 {
     (channel + 0.5) as u8

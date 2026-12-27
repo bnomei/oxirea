@@ -1,5 +1,4 @@
-//! Drawing a recorded scene without a GPU: copying, setting type, sorting, and noticing that
-//! nothing changed.
+//! CPU benchmarks for draw preparation, text layout, sorting, and recording reuse.
 
 #[path = "common.rs"]
 mod common;
@@ -16,7 +15,7 @@ fn main() {
 
 const COUNTS: [usize; 2] = [1_000, 10_000];
 
-/// One scene below a camera that never rests, so every frame copies all of it.
+/// Move the camera each frame to prevent reuse of the previous view.
 fn pan(bencher: Bencher, items: usize, mut record: impl FnMut(&mut Scene, Region)) {
     let (mut stage, sheet) = blind();
     let (mut scene, mut left) = (Scene::new(), 0.0);
@@ -54,7 +53,7 @@ fn sprites_in_ordered_groups(bencher: Bencher, count: usize) {
     });
 }
 
-/// Orders so fine that hardly two are equal.
+/// Use subpixel depth keys to reduce ties.
 #[divan::bench(args = COUNTS)]
 fn sprites_in_finely_ordered_groups(bencher: Bencher, count: usize) {
     let bodies = bodies(count);
@@ -79,7 +78,7 @@ fn letters(bencher: Bencher, count: usize) {
     });
 }
 
-/// The whole price of a frame that shows what the last one did.
+/// Reuse the entire recording without a repaint.
 #[divan::bench(args = COUNTS)]
 fn unchanged_sprites(bencher: Bencher, count: usize) {
     let (mut stage, sheet) = blind();
@@ -92,7 +91,7 @@ fn unchanged_sprites(bencher: Bencher, count: usize) {
     });
 }
 
-/// A level recorded once, below a score that changes in every frame.
+/// Reuse the first draw while rebuilding the score overlay.
 #[divan::bench(args = [1_000, 10_000, 30_000])]
 fn unchanged_sprites_below_a_score(bencher: Bencher, count: usize) {
     let (mut stage, sheet) = blind();
@@ -113,7 +112,7 @@ fn unchanged_sprites_below_a_score(bencher: Bencher, count: usize) {
     });
 }
 
-/// All the CPU does for a whole frame of a game: recording, sorting, setting type and drawing.
+/// Include scene construction and draw preparation for the mixed `world` workload.
 #[divan::bench]
 fn world(bencher: Bencher) {
     let (mut stage, sheet) = blind();
@@ -129,7 +128,7 @@ fn world(bencher: Bencher) {
     });
 }
 
-/// The first frame of a page of text: every glyph is new.
+/// Start each sample with an empty glyph cache.
 #[divan::bench]
 fn new_letters(bencher: Bencher) {
     let font = font();
@@ -147,7 +146,7 @@ fn new_letters(bencher: Bencher) {
         });
 }
 
-/// One track in four panes, each with a camera of its own that moves.
+/// Draw the same moving view into four separate viewports.
 #[divan::bench]
 fn four_cameras(bencher: Bencher) {
     let (mut stage, sheet) = blind();

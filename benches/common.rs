@@ -29,7 +29,6 @@ pub fn sheet(stage: &mut Stage) -> Region {
     sheet
 }
 
-/// What a game keeps on an entity.
 #[derive(Copy, Clone)]
 pub struct Body {
     pub at: Vec2,
@@ -37,7 +36,7 @@ pub struct Body {
     pub cell: u16,
 }
 
-/// Bodies spread over the screen by a fixed sequence.
+/// Use a fixed seed so benchmark runs share the same sprite distribution.
 pub fn bodies(count: usize) -> Vec<Body> {
     let mut seed = 0x2545_F491_4F6C_DD1D_u64;
     let mut unit = move || {
@@ -91,8 +90,7 @@ pub fn record_menu(scene: &mut Scene<u16>, touch: &Touch<u16>, font: &Font, icon
     }
 }
 
-/// A game world as most frames show it: 920 tiles, 300 bodies sorted by depth, each with a
-/// shadow, and a HUD with a dial, a score and a button.
+/// Shared workload: 920 tiles, depth-sorted sprites with shadows, and a HUD.
 pub fn record_world(scene: &mut Scene<u16>, font: &Font, sheet: Region, bodies: &[Body]) {
     for y in 0..23u16 {
         for x in 0..40u16 {

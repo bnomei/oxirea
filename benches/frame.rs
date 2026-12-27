@@ -1,5 +1,5 @@
-//! Whole frames: recording, drawing, submitting and waiting until the picture is done. On Linux
-//! without a GPU this measures Mesa's software renderer, so compare only runs on one machine.
+//! Offscreen frame timings include GPU completion. Compare runs on the same renderer:
+//! Linux may use Mesa software rendering.
 
 #[path = "common.rs"]
 mod common;
@@ -19,7 +19,6 @@ fn stage() -> (Stage, Region) {
     (stage, sheet)
 }
 
-/// Everything moves.
 #[divan::bench(args = [1_000, 10_000])]
 fn swarm(bencher: Bencher, count: usize) {
     let (mut stage, sheet) = stage();
@@ -36,7 +35,7 @@ fn swarm(bencher: Bencher, count: usize) {
     });
 }
 
-/// The least a painted frame can cost: one small square that changes.
+/// Move one square to force a repaint with minimal geometry.
 #[divan::bench]
 fn one_square(bencher: Bencher) {
     let (mut stage, mut scene, mut turn) = (stage().0, Scene::new(), 0.0);
@@ -49,7 +48,7 @@ fn one_square(bencher: Bencher) {
     });
 }
 
-/// A game world with everything in it.
+/// Render the same mixed scene as `canvas::world`.
 #[divan::bench]
 fn world(bencher: Bencher) {
     let (mut stage, sheet) = stage();
@@ -89,7 +88,7 @@ fn wide_level(bencher: Bencher) {
     });
 }
 
-/// Sprites and strokes in turn, so nothing can share a draw call.
+/// Alternate sprites and strokes to force a batch boundary after each item.
 #[divan::bench(args = [100, 1_000])]
 fn draw_calls(bencher: Bencher, count: usize) {
     let (mut stage, sheet) = stage();
@@ -108,7 +107,7 @@ fn draw_calls(bencher: Bencher, count: usize) {
     });
 }
 
-/// A title that zooms in over 60 frames, so every frame needs letters of a new size.
+/// Measure glyph cache growth and uploads over 60 consecutive font sizes.
 #[divan::bench]
 fn zooming_title(bencher: Bencher) {
     let (font, mut scene) = (font(), Scene::new());
@@ -126,7 +125,7 @@ fn zooming_title(bencher: Bencher) {
         });
 }
 
-/// A menu that nobody touches, recorded again every frame.
+/// Rebuild identical commands each frame to isolate repaint detection.
 #[divan::bench]
 fn resting_menu(bencher: Bencher) {
     let (mut stage, sheet) = stage();
@@ -139,7 +138,7 @@ fn resting_menu(bencher: Bencher) {
     });
 }
 
-/// The same menu with a finger sliding over it.
+/// Move hover and touch input to a different button each frame.
 #[divan::bench]
 fn touched_menu(bencher: Bencher) {
     let (mut stage, sheet) = stage();

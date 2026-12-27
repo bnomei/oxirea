@@ -1,8 +1,8 @@
-//! The frame a game sees, and the loop every platform drives it with.
+//! Frame scheduling and lifecycle events shared by all platforms.
 //!
-//! A platform owns the event loop. It queues events in a [`Runner`], asks it for a frame when the
-//! display is ready, and does what the returned [`Next`] says. Everything that must not differ
-//! between systems lives here: the clock, suspension, close requests and resting.
+//! Each platform owns its event loop, queues events in a [`Runner`], runs a frame when the
+//! display is ready, and applies the returned [`Next`] action. The runner handles timing,
+//! suspension, close requests and waits consistently across platforms.
 
 use crate::{Camera, Event, Graphics, GraphicsError, Image, Input, Rect};
 use glam::Vec2;
@@ -12,10 +12,10 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Why a game could not start. Any error converts into it with `?`.
+/// Error returned by the startup callback. Use `?` with errors that implement `Send` and `Sync`.
 pub type StartError = Box<dyn Error + Send + Sync>;
 
-/// The window a game asks for.
+/// Initial window title, size, and optional icon. iOS manages its own full-screen window.
 #[derive(Clone, Debug)]
 pub struct Config {
     #[cfg_attr(target_os = "ios", allow(dead_code))]
@@ -60,14 +60,14 @@ pub enum Flow {
     Wait,
     /// Wait for the same events as [`Flow::Wait`] or until the duration expires.
     WaitFor(Duration),
-    /// End the game. iOS apps do not end themselves, so there it is the same as `Wait`.
+    /// End the game. On iOS this behaves like [`Flow::Wait`].
     Exit,
 }
 
-/// Ends a wait from any thread, such as a network worker with news.
+/// Ends a wait from any thread, such as a network worker with new data.
 ///
-/// Get it from [`Host::waker`] and clone it freely. It only asks for a frame; hand the news
-/// over through a channel of your own.
+/// Obtain and clone it through [`Host::waker`]. It only requests a frame; transfer data
+/// through a separate channel.
 ///
 /// # Examples
 ///
@@ -103,7 +103,7 @@ impl Waker {
         Self(Arc::new(wake))
     }
 
-    /// Draws a frame soon. Harmless while the game is drawing anyway.
+    /// Requests a frame soon. Safe to call while frames are already being drawn.
     pub fn wake(&self) {
         (self.0)();
     }
@@ -145,7 +145,7 @@ impl Screen {
         Rect::from_origin_size(Vec2::ZERO, self.size)
     }
 
-    /// Shows points as they are.
+    /// Maps window points directly to the screen bounds.
     pub fn camera(&self) -> Camera {
         Camera::new(self.bounds(), self.bounds())
     }
@@ -158,18 +158,18 @@ impl Screen {
     }
 }
 
-/// Everything a game can use during one frame.
+/// State and services borrowed for one invocation of the game callback.
 #[derive(Debug)]
 pub struct Frame<'a> {
-    /// The clock.
+    /// Elapsed time and the current time step.
     pub time: Time,
-    /// The visible area.
+    /// Window geometry, scale, safe area, and focus.
     pub screen: Screen,
-    /// What the player did.
+    /// Events since the previous frame and current input state.
     pub input: &'a Input,
-    /// Loads and draws pictures.
+    /// Resource management and drawing for the window and offscreen targets.
     pub graphics: &'a mut Graphics,
-    /// Requests to the system.
+    /// Platform requests and access to the native view.
     pub host: &'a mut Host,
 }
 
@@ -216,8 +216,8 @@ impl Host {
         self.paste = true;
     }
 
-    /// Gives the window's contents this size in points. The system may refuse, and iOS always
-    /// does.
+    /// Requests this window content size in points. The system may ignore the request;
+    /// iOS always ignores it.
     pub fn resize(&mut self, width: f32, height: f32) {
         self.resize = Some(Vec2::new(width, height).max(Vec2::ONE));
     }
@@ -229,7 +229,7 @@ impl Host {
     }
 }
 
-/// The game could not start or go on.
+/// An error during game startup or rendering.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum RunError {
@@ -311,7 +311,7 @@ pub(crate) type Start = dyn FnOnce(&mut Graphics) -> Result<Box<Game>, StartErro
 
 /// Longest step a game sees.
 const LONGEST_DELTA: f64 = 0.1;
-/// Step after a rest, when the time since the last frame says nothing.
+/// Maximum simulation step after waiting or suspension.
 const ORDINARY_DELTA: f64 = 1.0 / 60.0;
 
 /// Everything around a game's frames that is the same on every platform.
@@ -353,7 +353,7 @@ impl Clock {
     }
 }
 
-/// What the platform does after a frame.
+/// Scheduling decision after applying lifecycle events to the requested [`Flow`].
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum Next {
     Continue,
@@ -373,8 +373,8 @@ impl Runner {
         }
     }
 
-    /// Whether the game is suspended and none of the waiting events ends that. Everything else
-    /// waits until then.
+    /// Whether suspension should continue because no resume or close event is queued.
+    /// Other queued events remain pending during suspension.
     pub(crate) fn is_asleep(&self) -> bool {
         let wakes = |event: &Event| matches!(event, Event::Resumed | Event::CloseRequested);
         self.clock.suspended && !self.events.iter().any(wakes)
@@ -414,7 +414,7 @@ impl Runner {
         let flow = if closing { Flow::Exit } else { flow };
         self.clock.suspended = suspended;
         if suspended {
-            // The GPU is off limits in the background, and nobody would see the picture.
+            // Do not submit rendering while suspended; background GPU use is restricted.
             self.clock.rested = false;
             let exits = flow == Flow::Exit;
             return Ok((if exits { Next::Exit } else { Next::Rest(None) }, false));

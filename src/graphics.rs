@@ -1,9 +1,9 @@
 //! Manages graphics resources and batches scene commands for the window and offscreen targets.
 //!
-//! Scenes drawn during a frame are copied into one recording per attachment. When the frame
-//! ends, an attachment whose recording equals what it already shows is left alone: a resting
-//! window or a cached backdrop then costs a comparison instead of a repaint. A recording also
-//! remembers its scenes, so those that did not change since are neither copied nor compared.
+//! Each attachment has its own recording. At frame end, the renderer skips repainting a valid
+//! attachment if its recording matches the one on display. Starting with the first draw, the
+//! renderer can reuse geometry without copying or comparing its bytes until a scene, view or
+//! resource generation changes.
 
 use crate::atlas::TextureId;
 use crate::font::{raster_size, Glyphs};
@@ -28,9 +28,9 @@ use std::fmt;
 pub struct Graphics {
     backend: Box<dyn Backend>,
     textures: Vec<Texture>,
-    /// Counts pictures that came or went.
+    /// Invalidates cached draws when a texture slot is assigned or freed.
     changes: u32,
-    /// Freed during this frame, whose recordings may still show them.
+    /// Slots freed this frame but still available to pending draws.
     doomed: Vec<TextureSlot>,
     /// Name and source of every compiled effect.
     effects: Vec<(String, String)>,
@@ -46,9 +46,9 @@ pub struct Graphics {
     queue: Vec<TextureSlot>,
     /// Whether the system had no surface for the window in this frame.
     missed: bool,
-    /// Order and position of each run, sorted.
+    /// Packed sort keys for runs in draw order.
     sorted: Vec<u64>,
-    /// Room for sorting.
+    /// Scratch buffer for radix sort.
     spare: Vec<u64>,
 }
 
@@ -82,7 +82,7 @@ impl Texture {
     };
 }
 
-/// What an attachment shows and what it should show next.
+/// Pending and last presented recordings for one window or render target.
 #[derive(Default)]
 struct Surface {
     next: Recording,
@@ -485,7 +485,7 @@ impl Graphics {
         Ok(surface.valid)
     }
 
-    /// Completes a recording that is about to be shown and notes the version of each picture.
+    /// Drops unused draws and updates glyph and texture versions before comparing recordings.
     fn refresh(&self, recording: &mut Recording) {
         recording.cut();
         recording.glyphs = self.glyphs.generation;
@@ -557,8 +557,8 @@ impl Graphics {
 
 /// Draws scenes onto the window or a target. Later scenes lie above earlier ones.
 ///
-/// Comes from [`Graphics::window`] and [`Graphics::target`]. Drawing copies the scene, so it can
-/// be cleared right away.
+/// Obtain a canvas from [`Graphics::window`] or [`Graphics::target`]. You can clear the scene
+/// as soon as [`Canvas::draw`] returns.
 pub struct Canvas<'a> {
     graphics: &'a mut Graphics,
     /// `None` when the target is gone.
@@ -579,7 +579,7 @@ impl Canvas<'_> {
             return;
         };
         let graphics = &mut *self.graphics;
-        // Taken out so the pictures it shows can be looked up meanwhile.
+        // Release the surface borrow so we can look up textures while recording.
         let mut recording = std::mem::take(&mut graphics.surface(onto).next);
         if let Some(lens) = Lens::new(camera, self.scale, recording.size) {
             let source = Source {
@@ -591,7 +591,7 @@ impl Canvas<'_> {
             };
             if !recording.keep(&source) {
                 if graphics.surface(onto).shown.has(source.scene) {
-                    // A camera moves over it, so it pays to know what lies where.
+                    // Measure only when copying a scene again, e.g. after the camera moves.
                     tape.measure();
                 }
                 recording.cut();
@@ -603,12 +603,12 @@ impl Canvas<'_> {
     }
 }
 
-/// Fills `keys` with the order of each run above its position, sorted.
+/// Sorts runs by draw order, preserving recording order for ties.
 ///
-/// Counts digits instead of comparing keys. Orders are mostly rows or layers, so digits as wide
-/// as their range allows take one or two passes.
+/// The low 32 bits store the original run index. Subtracting the minimum order in the high
+/// bits keeps the number of radix passes small even for layers far from zero.
 fn sort(runs: &[Run], keys: &mut Vec<u64>, spare: &mut Vec<u64>) {
-    /// Bits of the widest digit, whose counts still fit the fastest memory.
+    // Limit the count table to 8 KiB per pass.
     const WIDEST: u32 = 11;
     let low = runs.iter().map(|run| run.order).min().unwrap_or(0);
     let mut used = 0;
@@ -619,7 +619,7 @@ fn sort(runs: &[Run], keys: &mut Vec<u64>, spare: &mut Vec<u64>) {
         u64::from(order) << 32 | place
     }));
     if runs.len() < 64 {
-        // Too few to pay for the counts.
+        // Comparison sorting avoids the fixed cost of initializing the count table.
         return keys.sort_unstable();
     }
     let bits = 32 - used.leading_zeros();
@@ -690,12 +690,12 @@ impl Lens {
         Some([left, top, right - left, bottom - top])
     }
 
-    /// The edges of a clip rectangle in scene units, in the form of [`Tape::bounds`]. A block
-    /// that stays below any of the four is hidden.
+    /// Clip thresholds in scene units: `[left, top, -right, -bottom]`, with padding.
+    /// A block is outside the clip if any component of [`Tape::bounds`] falls below its threshold.
     fn edges(&self, [x, y, width, height]: [u32; 4]) -> Vec4 {
         let unit = |x: u32, y: u32| (Vec2::new(x as f32, y as f32) - self.offset) / self.zoom;
         let (from, to) = (unit(x, y), unit(x + width, y + height));
-        // Room for the soft edge of shapes, which a camera that stretches widens.
+        // Include antialiased edges even when the camera scales the axes differently.
         let soft = 2.0 / (self.zoom.x * self.zoom.y).sqrt();
         Vec4::new(from.x, from.y, -to.x, -to.y) - soft
     }
@@ -716,7 +716,7 @@ fn pixels([from, to]: [Vec2; 2], edges: [u32; 4]) -> Option<[u32; 4]> {
 }
 
 impl Graphics {
-    /// Copies the runs of a scene, sorted, into the recording of an attachment.
+    /// Appends the scene's runs in draw order without reordering the scene itself.
     fn copy_all(&mut self, tape: &Tape, lens: &Lens, onto: Attachment, recording: &mut Recording) {
         let mut order = std::mem::take(&mut self.sorted);
         if tape.unsorted {
@@ -731,7 +731,7 @@ impl Graphics {
         self.sorted = order;
     }
 
-    /// Copies all runs in `order`, which counts only if the scene is unsorted.
+    /// `order` is scratch data unless `tape.unsorted` is set.
     #[inline(never)]
     fn copy_runs(
         &mut self,
@@ -758,8 +758,7 @@ impl Graphics {
         }
     }
 
-    /// Like [`copy_runs`](Self::copy_runs), but leaves out what lies out of view.
-    // Kept apart, because a few more branches slow down copying letters and short runs.
+    // Keep block visibility checks out of the common path for text and short runs.
     #[inline(never)]
     fn copy_measured(
         &mut self,
@@ -783,7 +782,7 @@ impl Graphics {
         }
     }
 
-    /// Copies a long run in parts, without the blocks that lie out of view.
+    /// Copies contiguous spans of a long run, skipping only blocks known to be outside the clip.
     fn copy_visible(
         &mut self,
         tape: &Tape,
@@ -824,8 +823,7 @@ impl Graphics {
         }
     }
 
-    /// Copies one run of a scene into the recording of an attachment. Returns the run if the
-    /// next one may [`join`] its batch.
+    /// Returns the copied instance run for [`join`], or `None` to skip that optimization.
     fn copy<'t>(
         &mut self,
         tape: &'t Tape,
@@ -934,7 +932,7 @@ impl Graphics {
             let [glyph, font, ..] = letter.data;
             let size = letter.half[0];
             let face = &tape.fonts[usize::from(font)];
-            // One comparison for every letter instead of three.
+            // Reuse the strike and stretch while font and size match exactly.
             let look = u64::from(size.to_bits()) << 16 | u64::from(font);
             if last != look {
                 last = look;
@@ -978,9 +976,9 @@ fn nearest(at: Vec2) -> Vec2 {
     Vec2::new(up(even.x, at.x), up(even.y, at.y))
 }
 
-/// Adds a run to the batch of the one before it, `last`, if they differ in their order alone.
-/// Neighbors in a sorted scene mostly do.
-// Inlined, because most runs of a sorted scene are a single item and a call costs more than that.
+/// Appends compatible instances directly to the last batch. Untextured instances can use
+/// any bound texture, but a textured run cannot change the batch's texture.
+// Sorted scenes often have just one instance per run.
 #[allow(clippy::inline_always)]
 #[inline(always)]
 fn join(tape: &Tape, run: &Run, last: Option<&Run>, recording: &mut Recording) -> bool {

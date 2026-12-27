@@ -99,7 +99,7 @@ void main() {
 }
 ";
 
-/// What an effect's source sees before its first line.
+/// Effect globals and sampling helper. Reset line numbers for compiler diagnostics.
 const EFFECT_BEFORE: &str = "
 vec4 params;
 vec2 size;
@@ -143,11 +143,11 @@ pub(crate) struct Gl {
     quads: Program,
     effects: Vec<Program>,
     textures: Vec<Option<Texture>>,
-    /// Bound while a batch shows no picture.
+    /// Fallback texture for batches without a picture.
     nothing: glow::Texture,
     glyphs: glow::Texture,
     stream: glow::Buffer,
-    /// Quads that the bound index buffer has room for.
+    /// Index buffer capacity in quads.
     indexed: u32,
     longest: u32,
     presents: bool,
@@ -160,7 +160,7 @@ impl Gl {
             let vertex = [PRELUDE, SHARED_SHADER, VERTEX_OUT];
             let name = "built into Oxirea";
             let fragment = [PRELUDE, SHARED_SHADER, FRAGMENT_IN, FRAGMENT].concat();
-            // Both programs paint pixels the same way, so the driver compiles that part once.
+            // Instances and quads share one compiled fragment shader.
             let fragment = shader(&gl, name, glow::FRAGMENT_SHADER, &fragment)?;
             let link = |main: &str| program(&gl, name, &(vertex.concat() + main), fragment);
             let (instances, quads) = (link(INSTANCE_VERTEX)?, link(QUAD_VERTEX)?);
@@ -417,6 +417,7 @@ impl Backend for Gl {
         unsafe {
             let gl = &self.gl;
             gl.bind_texture(glow::TEXTURE_2D, Some(self.glyphs));
+            // Each subrectangle retains the full page stride, even when it starts mid-row.
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, page.size as i32);
             for part in page.parts {
                 let start = (part[1] * page.size + part[0]) as usize;
@@ -559,7 +560,7 @@ unsafe fn set_sampling(gl: &glow::Context, kind: u32, filter: u32) {
     }
 }
 
-/// Compiles one half of a program. `name` appears in errors.
+/// Compiles a shader stage and labels compiler errors with `name`.
 ///
 /// # Safety
 ///
@@ -583,12 +584,12 @@ unsafe fn shader(
     }
 }
 
-/// Links a program and points its samplers at their units. `name` appears in errors. The
-/// fragment shader stays with the caller, who may use it again.
+/// Links the program, assigns sampler units and labels errors with `name`.
+/// The caller retains ownership of `fragment` and can reuse it across programs.
 ///
 /// # Safety
 ///
-/// `gl` must be current.
+/// `gl` must be current and `fragment` must be a live fragment shader in that context.
 unsafe fn program(
     gl: &glow::Context,
     name: &str,
@@ -600,7 +601,7 @@ unsafe fn program(
         let id = gl.create_program().map_err(BackendError)?;
         gl.attach_shader(id, vertex);
         gl.attach_shader(id, fragment);
-        // Lives on until the program goes.
+        // GL defers deletion while the shader is attached, so linking can still use it.
         gl.delete_shader(vertex);
         gl.link_program(id);
         if !gl.get_program_link_status(id) {

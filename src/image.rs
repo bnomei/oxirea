@@ -110,7 +110,7 @@ impl Image {
     pub fn from_png(bytes: &[u8]) -> Result<Self, ImageError> {
         let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         decoder.set_transformations(png::Transformations::normalize_to_color8());
-        // Pixels are used as they are stored, so unpacking a color profile would be wasted.
+        // No color-profile conversion is applied, so skip decompressing the ICC profile.
         decoder.set_ignore_iccp_chunk(true);
         let mut reader = decoder.read_info().map_err(png_error)?;
         let samples = reader.output_color_type().0.samples();
@@ -118,11 +118,11 @@ impl Image {
         let size = size.and_then(|size| (size / samples).checked_mul(4));
         let size = size.ok_or(png::DecodingError::LimitsExceeded);
         let mut pixels = vec![0; size.map_err(png_error)?];
-        // Decoded at the end of the buffer, so that pixels can widen in place.
+        // Decode into the buffer's tail to leave room for in-place RGBA expansion.
         let start = pixels.len() / 4 * (4 - samples);
         let info = reader.next_frame(&mut pixels[start..]).map_err(png_error)?;
         match samples {
-            // `normalize_to_color8` expands palettes, so a single sample is a shade of gray.
+            // Palette expansion leaves grayscale as the only single-sample format.
             1 => widen(&mut pixels, |[g]| [g, g, g, 255]),
             2 => widen(&mut pixels, |[g, a]| [g, g, g, a]),
             3 => widen(&mut pixels, |[r, g, b]| [r, g, b, 255]),
@@ -201,10 +201,10 @@ fn byte_count(width: u32, height: u32) -> Result<usize, ImageError> {
     Ok(width as usize * height as usize * 4)
 }
 
-/// Turns pixels of `N` samples at the end of the buffer into RGBA ones that fill it.
+/// Expands `N`-sample pixels from the buffer's tail to RGBA in place.
 fn widen<const N: usize>(pixels: &mut [u8], rgba: impl Fn([u8; N]) -> [u8; 4]) {
     let start = pixels.len() / 4 * (4 - N);
-    // Copied out in blocks, because a pixel may end where a later one still waits.
+    // Copy each source block before writing RGBA bytes that may overlap it.
     let mut block = [[0; N]; 64];
     for done in (0..pixels.len() / 4).step_by(block.len()) {
         let from = &pixels[start + done * N..];

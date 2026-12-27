@@ -14,12 +14,12 @@ OXI_CONST uint OXI_ARC = 8u;
 OXI_CONST uint OXI_CRISP = 16u;
 OXI_CONST float OXI_TAU = 6.2831853;
 
-// What a vertex hands to its pixels. `box` and `edge` are the same on every corner.
+// Vertex output. `box` and `edge` are constant across the primitive.
 struct OxiCorner {
     vec4 position;
-    vec2 at;    // Unit texture position, or pixels from the middle of a shape.
+    vec2 at;    // Normalized texture coordinates or shape-local pixel coordinates.
     vec4 color; // Premultiplied.
-    vec4 box;   // Texture bounds, or the measures of a shape in pixels.
+    vec4 box;   // Texture bounds or shape-specific outline parameters.
     vec4 edge;  // Premultiplied border color, or the parameters of an effect.
 };
 
@@ -77,7 +77,7 @@ OxiCorner oxi_instance(uint id, vec4 place, uvec4 raw, float angle, vec4 tint, u
     if (kind == OXI_RING || kind == OXI_ARC) {
         float width = float(raw.z) / 65535.0 * reach.x;
         float open = detail.y * OXI_TAU * 0.5;
-        // The middle of the arc turns to the top, where both halves mirror each other.
+        // Align the arc bisector with negative Y so both ends use the same distance test.
         result.at = oxi_turned(corner, -(detail.x * OXI_TAU + open));
         result.box = vec4(reach.x - width * 0.5, width * 0.5, cos(open), sin(open));
         return result;
@@ -103,8 +103,8 @@ OxiCorner oxi_quad(vec2 at, vec2 texel, uvec4 raw, vec4 tint, uint paint,
     result.box = oxi_texture_box(vec4(raw), page);
     uint kind = paint & 15u;
     if (kind == OXI_STROKE) {
-        // `texel` leads from the middle of the stroke to this corner, so lengthening it by one
-        // pixel's share widens the stroke evenly, however far a joined corner juts out.
+        // Scale the offset from the centerline rather than normalizing it. This adds one pixel
+        // perpendicular to the stroke even at a mitered join.
         float half_width = uintBitsToFloat(raw.x | (raw.y << 16u)) * sqrt(view.x * view.y);
         at += texel / half_width;
         result.at = vec2(float(paint >> 8u) - 1.0, 0.0) * (half_width + 1.0);
@@ -128,7 +128,7 @@ float oxi_outline(uint kind, vec2 p, vec4 box) {
     if (kind == OXI_POLYGON) {
         float far = length(p);
         if (far < max(box.x - box.w - 1.0, 0.001)) {
-            return -box.x; // Covered whatever the angle, which the middle does not even have.
+            return -box.x; // Skip the angle test inside the fill and avoid atan(0, 0).
         }
         // The angle to the middle of the nearest side.
         float turn = atan(p.x, -p.y);
@@ -160,13 +160,12 @@ vec4 oxi_shape(uint paint, vec2 at, vec4 color, vec4 box, vec4 edge) {
     }
     float distance = oxi_outline(kind, at, box);
     float outer = crisp ? 1.0 : oxi_cover(distance);
-    // Rings and arcs have no border and keep something else in `box.w`.
+    // Rings and arcs have no border: `box.w` stores sin(open), not a border width.
     float inner = kind >= OXI_RING ? outer : min(oxi_cover(distance + box.w), outer);
     return color * inner + edge * (outer - inner);
 }
 
-// Swaps the texture position of a sprite for what an effect reads: the unit position within
-// the picture, its place on the page, and the game's parameters.
+// Effects use picture-local UVs, a normalized page rectangle (origin and size), and parameters.
 OxiCorner oxi_effect(OxiCorner corner, uint id, uvec4 raw, vec2 page, vec4 params) {
     corner.at = vec2(float(id & 1u), float(id >> 1u));
     corner.box = vec4(raw) / vec4(page, page);

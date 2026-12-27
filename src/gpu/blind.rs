@@ -2,7 +2,7 @@
 
 use super::{Attachment, Backend, BackendError, GlyphPage, Recording, TextureDesc, TextureSlot};
 
-/// Accepts everything and shows nothing.
+/// Reports successful draws but cannot read back a target.
 pub(crate) struct Blind;
 
 impl Backend for Blind {

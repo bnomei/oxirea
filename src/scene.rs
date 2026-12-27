@@ -27,7 +27,8 @@ pub struct Corner {
 ///
 /// Later items draw above earlier ones unless you change group order with [`Group::ordered`].
 /// Reuse a static scene across frames or call [`Scene::clear`] to rebuild it with the same buffers.
-/// Drawing one that did not change costs next to nothing if it comes before those that did.
+/// Draw static scenes first when layering allows it. The renderer can reuse draw data up to
+/// the first change in scene, view or resources.
 ///
 /// `Z` names the zones. A game usually has one enum for everything touchable; a scene without
 /// zones is a plain `Scene`.
@@ -102,8 +103,7 @@ impl<Z> Scene<Z> {
     }
 
     /// Shows a picture at a position.
-    // Inlined for good: a call would write the sprite to the stack in small parts and read it
-    // back in larger ones, which stalls the processor for longer than recording takes.
+    // Inlining avoids wide loads from a sprite passed on the stack in smaller writes.
     #[allow(clippy::inline_always)]
     #[inline(always)]
     pub fn sprite(&mut self, at: impl Into<Vec2>, sprite: Sprite) {
@@ -143,7 +143,6 @@ impl<Z> Scene<Z> {
         stroke(
             points,
             width,
-            // Inlined for the same reason as `Scene::sprite`.
             #[inline(always)]
             |corners| {
                 self.tape.quad(None, |i| {
@@ -210,13 +209,13 @@ impl<Z> Scene<Z> {
         self.tape.text(font, text, baseline.into(), size, color);
     }
 
-    /// A place to tap or hold. Letting go inside is a tap, however far the finger wandered.
+    /// Registers a tap or hold zone. A press can leave the zone and return for a tap.
     pub fn zone(&mut self, zone: Z, rect: Rect) {
         self.mark(zone, rect, false);
     }
 
-    /// A place that also drags. Moving further than a tap's slop turns the touch into a drag for
-    /// good.
+    /// Registers a draggable zone. Once movement exceeds the drag threshold, returning to
+    /// the starting point does not restore tap recognition.
     pub fn drag_zone(&mut self, zone: Z, rect: Rect) {
         self.mark(zone, rect, true);
     }
@@ -256,8 +255,8 @@ impl<Z> Scene<Z> {
         result
     }
 
-    /// Sorts the zones of a group that ends and gives them the group's order. Kept apart, or
-    /// every group in a game would bring along a sort of its own.
+    /// Preserve the group's internal hit order when assigning its rank in the parent.
+    // Avoid duplicating the sort in each monomorphization of `group`.
     #[inline(never)]
     fn rank(&mut self, first: usize, order: i32) {
         let zones = &mut self.zones[first..];
@@ -270,7 +269,7 @@ impl<Z> Scene<Z> {
     }
 }
 
-/// What a run of items needs from the GPU.
+/// Determines how the renderer converts a run into batch data.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum RunKind {
     /// Sprites and shapes, ready to copy.
@@ -288,7 +287,7 @@ pub(crate) enum RunKind {
 pub(crate) struct Run {
     pub kind: RunKind,
     pub texture: Option<TextureId>,
-    /// A number for [`Tape::clip`], so that comparing runs takes one comparison.
+    /// Clip ID for [`Tape::clip`]. Runs compare IDs rather than rectangles.
     pub clip: u32,
     pub order: i32,
     /// Breaks ties between equal orders, so sorting keeps the recording order.
@@ -301,7 +300,7 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    /// Whether it is worth looking for parts that are out of view.
+    /// Only instance runs of at least two blocks qualify for block culling.
     pub(crate) fn is_long(&self) -> bool {
         self.kind == RunKind::Instances && self.count as usize >= 2 * BLOCK
     }
@@ -329,15 +328,15 @@ impl Place {
         self.fade(color)
     }
 
-    // Kept apart, or the compiler fades every item before it looks whether to.
+    // Keep opacity calculations off the common path for fully opaque groups.
     #[cold]
     fn fade(&self, [r, g, b, a]: [u8; 4]) -> [u8; 4] {
         Color::rgba(r, g, b, a).faded(self.opacity).bytes()
     }
 }
 
-/// Belongs to one recording from one [`Scene::clear`] to the next. A copy gets its own, because
-/// both can go on differently.
+/// Identifies a recording until [`Scene::clear`]. Clones get distinct stamps because they
+/// can append different items independently.
 #[derive(Debug)]
 struct Stamp(u64);
 
@@ -354,7 +353,8 @@ impl Clone for Stamp {
     }
 }
 
-/// What a tape holds at one moment. Tapes only grow, so equal editions hold equal items.
+/// Cache key for a tape's draw commands. Items are append-only, but closing a group can
+/// change draw order without changing item counts.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct Edition {
     stamp: u64,
@@ -363,19 +363,19 @@ pub(crate) struct Edition {
     vertices: usize,
 }
 
-/// Instances that are drawn or left out together when a scene is larger than the view.
+/// Number of consecutive instances that share a visibility test.
 pub(crate) const BLOCK: usize = 64;
 
-/// The visible part of a scene, whatever its zones are called.
+/// Scene drawing commands, independent of touch zones.
 #[derive(Clone, Debug)]
 pub(crate) struct Tape {
     stamp: Stamp,
-    /// How often a group that ended changed the order of what was there already.
+    /// Increments when closing a group sorts its runs or assigns a nonzero order.
     moves: u32,
     pub instances: Vec<Instance>,
-    /// What each full block of [`BLOCK`] instances covers at any angle: its right and lower edge,
-    /// then its left and upper edge negated. Known after [`Tape::measure`], and until the scene
-    /// is cleared, because recorded items never change.
+    /// Conservative bounds for each full block at measurement time: `[right, bottom, -left, -top]`.
+    /// Appending instances cannot change a full block. The renderer skips visibility tests for
+    /// blocks added after measurement.
     pub bounds: OnceLock<Vec<Vec4>>,
     pub vertices: Vec<Vertex>,
     pub params: Vec<[f32; 4]>,
@@ -390,10 +390,10 @@ pub(crate) struct Tape {
     clip: u32,
 }
 
-/// What a group puts back when it ends.
+/// Parent state to restore when a group ends.
 pub(crate) struct Outer {
     place: Place,
-    /// What clipped the group's neighbors, if the group has a clip of its own.
+    /// Parent clip ID, saved only when the group specifies a clip.
     clip: Option<u32>,
     floor: usize,
     first: usize,
@@ -439,7 +439,7 @@ impl Tape {
         }
     }
 
-    /// Finds the bounds of each block if the scene has long runs. Costs as much as copying it.
+    /// Cache rotation-independent block bounds only for scenes with long instance runs.
     pub(crate) fn measure(&self) {
         self.bounds.get_or_init(|| {
             if !self.runs.iter().any(Run::is_long) {
@@ -449,7 +449,7 @@ impl Tape {
             let bounds = blocks.map(|block| {
                 block.iter().fold(Vec4::NEG_INFINITY, |all, item| {
                     let ([x, y], [w, h]) = (item.center, item.half);
-                    // In this order an item that lies nowhere changes nothing.
+                    // Keep the accumulator on the right so NaN coordinates don't erase prior bounds.
                     (Vec4::new(x, y, -x, -y) + (w.abs() + h.abs())).max(all)
                 })
             });
@@ -567,7 +567,6 @@ impl Tape {
         }
     }
 
-    // Inlined for the same reason as `Scene::sprite`.
     #[allow(clippy::inline_always)]
     #[inline(always)]
     fn push(&mut self, kind: RunKind, texture: Option<TextureId>, mut instance: Instance) {
@@ -578,8 +577,7 @@ impl Tape {
         self.instances.push(instance);
     }
 
-    /// Adds four corners in the group's units.
-    // Inlined for the same reason as `Scene::sprite`.
+    /// Transforms four corners from group to scene units.
     #[allow(clippy::inline_always)]
     #[inline(always)]
     fn quad(&mut self, texture: Option<TextureId>, corner: impl Fn(usize) -> Vertex) {
@@ -597,8 +595,8 @@ impl Tape {
             .extend_from_slice(&[vertex(0), vertex(1), vertex(2), vertex(3)]);
     }
 
-    /// Adds one item to the last run, or starts a run when it needs different GPU state. Items
-    /// without a picture join any run, and a run adopts the first picture it meets.
+    /// A run can mix untextured items with items that share one texture. The first textured
+    /// item determines the texture for the run.
     #[inline]
     fn count(&mut self, kind: RunKind, texture: Option<TextureId>, first: usize) {
         if self.runs.len() > self.floor {
@@ -633,7 +631,7 @@ impl Tape {
         });
     }
 
-    // Kept apart, or every new run would save the registers that only growing needs.
+    // Avoid saving registers for allocation when the run buffer already has space.
     #[cold]
     #[inline(never)]
     fn grow(&mut self, kind: RunKind, texture: Option<TextureId>, first: usize) {
@@ -665,12 +663,12 @@ impl Tape {
         outer
     }
 
-    /// Clips to `clip`, in the units of the group around it, and to what clips that group.
+    /// Converts the group's clip to scene units before intersecting it with the parent clip.
     fn narrow(&mut self, clip: &Rect) {
         let place = self.place;
         let clip = Rect::from_origin_size(place.point(clip.origin()), clip.size() * place.scale);
         let outer = self.clip(self.clip);
-        // Nothing in common leaves an empty rectangle, which hides everything.
+        // Disjoint clips must produce an empty rectangle, not `None` (no clipping).
         let clip = outer.map_or(clip, |outer| outer.intersection(&clip).unwrap_or_default());
         if outer != Some(clip) {
             if self.clips.last() != Some(&clip) {
@@ -690,7 +688,7 @@ impl Tape {
                 run.order = order;
             }
         }
-        // The last run may go on in the outer group unless it was moved or drawn differently.
+        // The parent can extend the last run only if the group preserved order and clip.
         let mut ended = self.unsorted || order != 0;
         if let Some(clip) = outer.clip {
             ended |= self.clip != clip;
@@ -701,8 +699,7 @@ impl Tape {
         self.place = outer.place;
     }
 
-    /// Sorts the runs of a group that ends. Kept apart, because few groups have groups inside
-    /// that change the order.
+    /// Renumber sorted runs so a later parent sort preserves this group's internal order.
     #[cold]
     fn sort(&mut self, first: usize) {
         let runs = &mut self.runs[first..];

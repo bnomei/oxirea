@@ -44,14 +44,13 @@ use glam::Vec2;
 pub struct Stage {
     runner: Runner,
     now: f64,
-    /// Where the window's picture goes. `None` on a blind stage.
+    /// Offscreen substitute for the window. Blind stages have no render target.
     target: Option<crate::Target>,
     painted: bool,
 }
 
 impl Stage {
-    /// A stage that draws with the platform's GPU, or Mesa's software renderer on a Linux
-    /// machine without one.
+    /// Creates an offscreen stage for pixel tests. Linux can use Mesa software rendering.
     ///
     /// # Errors
     ///
@@ -163,7 +162,7 @@ impl Stage {
         self.runner.host.copied.as_deref()
     }
 
-    /// What the window shows, drawn by the platform's own graphics code.
+    /// Reads the simulated window's pixels back from the offscreen target.
     ///
     /// # Errors
     ///

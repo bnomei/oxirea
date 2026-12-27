@@ -65,7 +65,7 @@ impl Font {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, FontError> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let settings = fontdue::FontSettings {
-            // Text never asks for a glyph that no character stands for.
+            // Glyph lookup uses character mappings, not substitution-only glyphs.
             load_substitutions: false,
             ..Default::default()
         };
@@ -223,7 +223,7 @@ pub(crate) struct Glyph {
 struct Strike {
     font: u32,
     raster: u16,
-    /// By glyph index: nothing yet, or one more than the position in [`Glyphs::found`].
+    /// Indexed by glyph: zero if uncached, otherwise one plus its index in [`Glyphs::found`].
     known: Vec<u32>,
 }
 
@@ -232,7 +232,7 @@ struct Shelf {
     y: u32,
     height: u32,
     used: u32,
-    /// How much of `used` the GPU has seen.
+    /// Uploaded width in texels; `sent..used` needs uploading.
     sent: u32,
 }
 
@@ -246,7 +246,7 @@ pub(crate) struct Glyphs {
     shelves: Vec<Shelf>,
     size: u32,
     pixels: Vec<u8>,
-    /// Whether the GPU still has a page of another size or generation, or none at all.
+    /// Whether the GPU page needs allocation or replacement after a resize or reset.
     new: bool,
     full: bool,
     pub(crate) generation: u32,

@@ -1,7 +1,4 @@
-//! Pictures and groups as plain values.
-//!
-//! Neither type borrows anything, so an ECS can keep them as components and a system can record
-//! them without knowing about the window.
+//! Sprites, shader effects, and group transforms for recorded scenes.
 
 use crate::{Color, Rect, Region};
 use glam::Vec2;
@@ -10,15 +7,15 @@ use glam::Vec2;
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Effect(pub(crate) u32);
 
-/// How a picture looks. Plain data without a position, so it can sit on an entity.
+/// A textured image with a local transform and optional effect. Supply its position to
+/// [`Scene::sprite`](crate::Scene::sprite).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Sprite {
-    /// The picture.
+    /// Source rectangle in an atlas or render target.
     pub region: Region,
-    /// Full width and height before turning.
+    /// Width and height in scene units before rotation.
     pub size: Vec2,
-    /// The part that sits on the given position and the point the sprite turns around, as a
-    /// fraction of the size.
+    /// Position and rotation pivot as a fraction of `size`. The default is the center.
     pub anchor: Vec2,
     /// Clockwise turn in radians.
     pub angle: f32,
@@ -28,7 +25,7 @@ pub struct Sprite {
     pub flip_x: bool,
     /// Mirrors top and bottom.
     pub flip_y: bool,
-    /// Runs on every pixel, with four numbers it can read as `params`.
+    /// Fragment effect and the four values it receives as `params`.
     pub effect: Option<(Effect, [f32; 4])>,
 }
 

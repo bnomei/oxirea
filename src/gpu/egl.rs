@@ -13,7 +13,7 @@ type Egl = egl::DynamicInstance<egl::EGL1_5>;
 const PLATFORM_SURFACELESS: egl::Enum = 0x31DD;
 const PLATFORM_X11: egl::Enum = 0x31D5;
 
-/// A current OpenGL ES 3 context. Everything happens on the thread that made it.
+/// OpenGL ES 3 context that must stay current on its creating thread.
 pub(crate) struct Context {
     context: egl::Context,
     surface: Option<egl::Surface>,
@@ -25,7 +25,7 @@ pub(crate) struct Context {
 struct Display {
     egl: Egl,
     id: egl::Display,
-    /// Whether it belongs to one window. All contexts without a window share theirs.
+    /// Only window contexts terminate their display. Offscreen contexts share a display.
     owned: bool,
 }
 
@@ -43,7 +43,7 @@ fn failed<E: fmt::Display>(what: &str) -> impl Fn(E) -> BackendError + '_ {
 }
 
 impl Context {
-    /// A context without a window. Falls back to Mesa's software renderer.
+    /// Tries Mesa's surfaceless platform, then the default EGL display.
     #[cfg(feature = "testkit")]
     pub(crate) fn offscreen() -> Result<Self, BackendError> {
         // SAFETY: The surfaceless platform takes no native display.
@@ -122,7 +122,7 @@ impl Context {
         egl.make_current(id, surface, surface, Some(context))
             .map_err(failed("making the context current"))?;
         if surface.is_some() {
-            // Without it the driver's default applies, which is the same on every known one.
+            // Keep the driver's default if it rejects the requested swap interval.
             let _ = egl.swap_interval(id, 1);
         }
         Ok(Self {
@@ -144,10 +144,10 @@ impl Context {
             .map_or(std::ptr::null(), |function| function as *const c_void)
     }
 
-    /// Shows what was drawn on the window. Waits for the display when it is behind.
+    /// Swaps window buffers. The driver may block until the next refresh.
     pub(crate) fn present(&self) {
         let Display { egl, id, .. } = &self.display;
-        // Fails only once the window is gone, when there is nobody left to show it to.
+        // Swapping can fail during window teardown.
         let _ = self.surface.map(|surface| egl.swap_buffers(*id, surface));
     }
 }

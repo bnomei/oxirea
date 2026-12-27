@@ -9,7 +9,7 @@
 //! 1. Read [`Input::events`] or call [`Touch::update`] to match presses to the previous frame's zones.
 //! 2. Update the simulation. Call [`Touch::consume`] after a step reads the pending gestures.
 //! 3. Record a [`Scene`] or reuse one. Draw interactive scenes with [`Touch::draw`] and other
-//!    scenes with [`Canvas::draw`]. Both copy the commands, so you can reuse the scene immediately.
+//!    scenes with [`Canvas::draw`]. You can modify the scene as soon as either call returns.
 //! 4. Return [`Flow::Continue`] to animate or [`Flow::Wait`] to wait for an event. Even with
 //!    continuous updates, the renderer can skip repainting a surface whose recording still matches.
 //!

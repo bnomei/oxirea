@@ -87,7 +87,7 @@ fn a_scene_kept_for_many_frames_shows_every_change() {
         [(255, 0, 0), (0, 255, 0), (0, 0, 255)].map(|(r, g, b)| Color::rgb(r, g, b));
     let whole = Camera::new(Rect::new(0.0, 0.0, 8.0, 4.0), Rect::new(0.0, 0.0, 8.0, 4.0));
     let mut stage = Stage::new(8.0, 4.0).unwrap();
-    // Long enough for every copy of the scenes to come from an earlier frame.
+    // Warm both recording buffers before checking reuse.
     let show = |stage: &mut Stage, scenes: &[&Scene], camera: Camera| {
         for _ in 0..3 {
             stage.frame(0.0, &mut |frame| {
@@ -124,14 +124,14 @@ fn a_scene_kept_for_many_frames_shows_every_change() {
     let both = [&ground, &above];
     assert_eq!(show(&mut stage, &both, whole), [red, Color::BLACK]);
 
-    // Two copies that go on differently.
+    // Clones can have equal item counts but different draw data.
     let mut copy = ground.clone();
     ground.panel(RIGHT, 0.0, green);
     copy.panel(RIGHT, 0.0, blue);
     assert_eq!(show(&mut stage, &[&ground], whole), [red, green]);
     assert_eq!(show(&mut stage, &[&copy], whole), [red, blue]);
 
-    // A picture that arrives after its scene and leaves before it.
+    // Loading or unloading the atlas must invalidate an unchanged sprite draw.
     let mut atlas = AtlasBuilder::new(Filter::Nearest);
     let region = atlas.add(&Image::filled(4, 4, green).unwrap()).unwrap();
     ground.clear();
@@ -142,7 +142,7 @@ fn a_scene_kept_for_many_frames_shows_every_change() {
     stage.graphics().unload(atlas);
     assert_eq!(show(&mut stage, &[&ground], whole), [Color::BLACK; 2]);
 
-    // Drawn in the middle of a group, which then moves behind what was there before.
+    // Closing the group changes draw order without adding items.
     ground.clear();
     ground.panel(LEFT, 0.0, red);
     ground.group(Group::ordered(-1), |scene| {
@@ -159,7 +159,7 @@ fn a_camera_over_a_large_level_misses_nothing() {
     const VIEW: Rect = Rect::new(0.0, 0.0, 40.0, 40.0);
     let bars = |scene: &mut Scene, bars: std::ops::Range<u16>| {
         for i in bars {
-            // Upright, but only because they are turned.
+            // Bounds must include the rotated height, not just the original 0.5 units.
             let shape = Shape::rect((60.0, 0.5), Color::rgb(255, i as u8, (i >> 8) as u8));
             let at = vec2(f32::from(i / 64) * 50.0 + f32::from(i % 64), 0.0);
             scene.shape(at, shape.with_angle(std::f32::consts::FRAC_PI_2));
@@ -170,7 +170,7 @@ fn a_camera_over_a_large_level_misses_nothing() {
             clip: Some(Rect::new(0.0, 0.0, 1000.0, 15.0)),
             ..Group::default()
         };
-        // The same clip twice, which must end with the outer group.
+        // Nested identical clips must not leak past the outer group.
         scene.group(group, |scene| {
             scene.group(group, |scene| {
                 let panel = Rect::new(x, 0.0, 20.0, 40.0);
@@ -185,8 +185,7 @@ fn a_camera_over_a_large_level_misses_nothing() {
     stage.graphics().load(atlas).unwrap();
     let record = || {
         let mut scene = Scene::new();
-        // Short runs with the same clip, between them a long one without it and one out of view,
-        // which ends with a block of 64.
+        // Separate matching clips with an unclipped run and three full offscreen blocks.
         clipped(&mut scene, 1, 200.0);
         bars(&mut scene, 0..319);
         clipped(&mut scene, 192, 9000.0);
@@ -222,11 +221,11 @@ fn a_camera_over_a_large_level_misses_nothing() {
     ] {
         let picture = show(&kept, left, top);
         assert_ne!(picture, nothing);
-        // A new scene knows nothing about its items yet and draws all of them.
+        // A fresh recording has no cached bounds, so it draws without block culling.
         assert_eq!(picture, show(&record(), left, top), "{left} {top}");
         show(&kept, left, top);
     }
-    // Items are measured in blocks of 64. The last one was not full and goes on beside itself.
+    // Append across a partial block after caching bounds for the full blocks.
     let mut fresh = record();
     for scene in [&mut kept, &mut fresh] {
         bars(scene, 320..600);
@@ -353,7 +352,7 @@ fn a_full_glyph_page_starts_over_with_the_next_frame() {
             let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@&%$";
             scene.text(&font, alphabet, (-9000.0, 0.0), size as f32, Color::BLACK);
         }
-        // Between two texts, so the last letter is a draw call of its own and leaves none.
+        // Isolate the final glyph so a cache miss leaves its batch empty.
         scene.panel(Rect::new(0.0, 0.0, 1.0, 1.0), 0.0, Color::WHITE);
         scene.text(&font, "H", (10.0, 60.0), last, Color::BLACK);
         scene
@@ -372,9 +371,9 @@ fn a_full_glyph_page_starts_over_with_the_next_frame() {
     let letter = show(&[&one]);
     assert!(matches!(letter, (Flow::Wait, true, _)));
     assert_eq!(show(&[&one]), letter);
-    // More than sixteen million texels of glyphs: the last letter finds no room.
+    // Exhaust the 4096 × 4096 page before the visible glyph.
     assert!(matches!(show(&[&many]), (Flow::Continue, false, _)));
-    // Others take the place the letter had on the page.
+    // Reusing texels after a reset must not corrupt the original label.
     let mut hidden = Scene::new();
     hidden.text(&font, "OX", (-9000.0, 0.0), 32.0, Color::BLACK);
     assert_eq!(show(&[&one, &hidden]), letter);

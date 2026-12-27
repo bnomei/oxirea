@@ -1,7 +1,5 @@
-//! What macOS and iOS share: a display link that runs frames and sleeps in between.
-//!
-//! Each system has one view that owns an [`Engine`]. Whatever happens is queued there and wakes
-//! the link, so frames start with a display refresh and events between two refreshes share one.
+//! Frame scheduling for macOS and iOS. The view queues input and wakes its display link
+//! so the next frame handles all events since the previous refresh.
 #![allow(unsafe_code)]
 
 use crate::gpu::metal::Metal;
@@ -17,23 +15,22 @@ use std::cell::{OnceCell, RefCell};
 use std::ffi::c_void;
 use std::sync::Arc;
 
-/// The view a game lives in. It responds to `step:` and to `wake`.
+/// Native game views must implement the `step:` and `wake` selectors.
 pub(super) trait View: Message + DowncastTarget + AsRef<NSObject> {
     fn engine(&self) -> &Engine;
 
-    /// The visible area. Only the engine knows about focus.
+    /// Current geometry. The runner tracks focus separately through events.
     fn screen(&self) -> Screen;
 
-    /// Carries out what the game asked for during its frame.
+    /// Applies pending host requests after the frame callback returns.
     fn serve(&self, host: &mut Host);
 
-    /// Ends the game.
     fn stop(&self, result: Result<(), RunError>);
 }
 
 #[derive(Default)]
 pub(super) struct Engine {
-    /// Taken out while the game draws. Whatever the system reports meanwhile waits.
+    /// Empty during the callback to prevent reentrant frames. Events can still queue.
     running: RefCell<Option<(Runner, Box<Game>)>>,
     events: RefCell<Vec<Event>>,
     link: OnceCell<Retained<CADisplayLink>>,
@@ -75,14 +72,14 @@ impl Engine {
         }
     }
 
-    /// Stops the refreshes unless something happened during the frame.
+    /// Pause only if no events arrived during the callback.
     fn rest(&self) {
         if let Some(link) = self.link.get() {
             link.setPaused(self.events.borrow().is_empty());
         }
     }
 
-    /// Paints the next frame even if it looks the same.
+    /// Force a repaint after the window loses its contents.
     pub(super) fn invalidate(&self) {
         if let Some((runner, _)) = &mut *self.running.borrow_mut() {
             runner.graphics.invalidate_window();

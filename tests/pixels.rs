@@ -712,7 +712,7 @@ fn letters_outlast_a_page_that_grows() {
     let (mut stage, mut word, mut others) = (stage(), Scene::new(), Scene::new());
     word.text(&font, "aW", (4.0, 40.0), 24.0, INK);
     let before = show(&mut stage, &word);
-    // Large enough that a page of 512 pixels cannot hold them.
+    // Force the glyph cache to grow beyond its initial 512 × 512 page.
     others.text(&font, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", (0.0, 60.0), 200.0, INK);
     show(&mut stage, &others);
     assert_eq!(show(&mut stage, &word), before);

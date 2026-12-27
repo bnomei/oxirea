@@ -23,8 +23,8 @@ The same rules work with a native window or a [scripted test](../guides/test-a-f
 
 A [Scene](../../src/scene.rs) stores drawing commands and named hit areas. It has no event loop
 or entity lifecycle. Record an unchanging map once and draw it with a moving camera. Clear and
-rebuild a separate scene for the actors. `Canvas::draw` copies the commands, so you can reuse
-the scene immediately. Draw both scenes on the same canvas: calling `Graphics::window` again
+rebuild a separate scene for the actors. You can modify a scene as soon as `Canvas::draw`
+returns. Draw both scenes on the same canvas: calling `Graphics::window` again
 starts a new window recording.
 
 A scene can outlive the resources it references. For example, a sprite keeps a `Region` after

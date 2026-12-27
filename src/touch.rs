@@ -8,7 +8,7 @@ use crate::{
 };
 use glam::Vec2;
 
-/// Distance in points a finger may wander before it counts as moving.
+/// Movement threshold in points for starting a drag.
 const SLOP: f32 = 8.0;
 /// Seconds until a still finger counts as holding.
 const HOLD: f64 = 0.5;
@@ -16,19 +16,19 @@ const HOLD: f64 = 0.5;
 /// One step of a touch or click, matched to the zone it began on.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Gesture<Z> {
-    /// The zone the finger went down on.
+    /// Zone where the press began, even if the pointer has since moved outside it.
     pub zone: Z,
-    /// What happened.
+    /// Gesture transition for this contact.
     pub kind: GestureKind,
-    /// Where the finger is, in window points.
+    /// Pointer position in window points.
     pub at: Vec2,
     /// The topmost zone under `at`, such as the slot an item is dropped on.
     pub over: Option<Z>,
-    /// Tells two fingers on the same zone apart.
+    /// Identifies the contact, including simultaneous touches on the same zone.
     pub pointer: PointerId,
 }
 
-/// A step in the life of a touch. Every [`GestureKind::Press`] is followed by exactly one
+/// A gesture transition. Every [`GestureKind::Press`] is followed by exactly one
 /// `Tap`, `Drop` or `Cancel`.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum GestureKind {
@@ -43,12 +43,12 @@ pub enum GestureKind {
     Drag(Vec2),
     /// It lifted after a drag or a hold.
     Drop,
-    /// It slid off a tap zone before lifting, or the system took it away. Undo what the press
-    /// began.
+    /// The contact ended outside a tap zone or was cancelled by the system. Undo the
+    /// effects of the press.
     Cancel,
 }
 
-/// How a zone should look right now. All zero for a zone nobody touches.
+/// Interaction values for a zone's visual feedback. All zero for an inactive zone.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Feel {
     /// One while the mouse or a finger is on the zone.
@@ -90,10 +90,10 @@ struct Contact<Z> {
     since: f64,
     drags: bool,
     dragged: bool,
-    /// Left a tap zone at least once. It can still tap on return, but never hold.
+    /// Whether the contact left a tap zone. Re-entry allows a tap, but not a hold.
     strayed: bool,
     held: bool,
-    /// Not yet seen by a consumed frame.
+    /// Whether the contact began after the last [`Touch::consume`].
     fresh: bool,
 }
 
@@ -316,8 +316,8 @@ impl<Z: Copy + PartialEq> Touch<Z> {
             .any(|contact| contact.zone == zone && !contact.fresh && contact.still())
     }
 
-    /// Whether `key` went down since the last [`Touch::consume`], however frames and steps line
-    /// up.
+    /// Whether `key` went down since the last [`Touch::consume`], regardless of how many
+    /// frames or simulation steps have run.
     pub fn pressed(&self, key: Key) -> bool {
         self.keys.contains(&key)
     }
@@ -327,7 +327,7 @@ impl<Z: Copy + PartialEq> Touch<Z> {
         self.hovered
     }
 
-    /// How `zone` should look right now.
+    /// Interaction values for `zone`'s visual feedback.
     pub fn feel(&self, zone: Z) -> Feel {
         let Some(contact) = self.contacts.iter().find(|contact| contact.zone == zone) else {
             return Feel {
@@ -347,8 +347,8 @@ impl<Z: Copy + PartialEq> Touch<Z> {
         }
     }
 
-    /// Whether something just happened or a finger is still down. Keep drawing while it is, so
-    /// holds are noticed and a pressed zone can animate.
+    /// Whether this update produced a gesture or a contact is still active. Continue updates
+    /// and drawing while true to detect holds and animate pressed zones.
     pub fn moving(&self) -> bool {
         self.stirred || !self.contacts.is_empty()
     }

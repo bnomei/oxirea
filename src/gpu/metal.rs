@@ -1,11 +1,10 @@
 //! Paints with Metal on macOS and iOS.
 //!
-//! Every attachment has the pixel format of a window, so each shader needs one pipeline only.
-//! Pictures live in private memory, where the GPU may compress them, and arrive by copies in
-//! submission order, which leaves frames still being painted alone.
+//! Windows and render targets share a pixel format, so each shader pair needs only one pipeline.
+//! Uploads to private textures run in queue order, after earlier frames finish reading them.
 #![allow(unsafe_code)]
-// SAFETY: Calls below pass objects of one device to each other, offsets inside buffers sized a
-// few lines earlier, and pointers to locals that Metal copies before returning.
+// SAFETY: All objects belong to the same device. Buffer ranges fit their allocations, and
+// Metal copies data passed by pointer from local variables before the call returns.
 #![allow(clippy::undocumented_unsafe_blocks)]
 
 use super::{
@@ -33,10 +32,10 @@ type Object<T> = Retained<ProtocolObject<T>>;
 type Commands = Object<dyn MTLCommandBuffer>;
 type Texture = Object<dyn MTLTexture>;
 
-/// Submissions the CPU may be ahead of the GPU.
+/// Maximum number of submissions in flight.
 const AHEAD: usize = 3;
 
-/// The names GLSL has for what Metal calls differently.
+/// GLSL type aliases and function overloads for shared shaders and effects.
 const PRELUDE: &str = "#include <metal_stdlib>
 using namespace metal;
 typedef float2 vec2; typedef float3 vec3; typedef float4 vec4;
@@ -52,7 +51,7 @@ inline float uintBitsToFloat(uint bits) { return as_type<float>(bits); }
 #define OXI_CONST constant
 ";
 
-/// What a vertex function hands to the fragment functions, its own and those of effects.
+/// Vertex output layout shared by built-in and separately compiled effect fragments.
 const PIXEL: &str = "
 struct OxiPixel {
     float4 position [[position]];
@@ -109,7 +108,8 @@ vertex OxiPixel oxi_vertex_quad(uint id [[vertex_id]],
 }
 ";
 
-/// Both textures are arrays, because every type of texture takes the compiler 20 ms to load.
+/// The single glyph layer uses the same array type as pictures to avoid compiling a second
+/// texture type.
 const FRAGMENT: &str = "
 fragment float4 oxi_fragment(OxiPixel in [[stage_in]],
                              texture2d_array<float> page [[texture(0)]],
@@ -129,9 +129,8 @@ fragment float4 oxi_fragment(OxiPixel in [[stage_in]],
 }
 ";
 
-/// What an effect's source sees before its first line. The source becomes the inside of a
-/// struct, so its functions reach `size` and `params` the way GLSL functions reach globals. The
-/// struct refers to the page, because copying a texture takes the compiler another 20 ms.
+/// Effect functions become methods so they can access `size` and `params` like GLSL globals.
+/// Passing the page by reference avoids compiling a texture copy for each effect.
 const EFFECT_BEFORE: &str = "
 struct OxiEffect {
     thread const texture2d_array<float> &oxi_page;
@@ -177,7 +176,7 @@ pub(crate) struct Metal {
     queue: Object<dyn MTLCommandQueue>,
     /// The window's contents. `None` without a window.
     layer: Option<Retained<CAMetalLayer>>,
-    /// The built-in shaders. Effects take their vertex function from here.
+    /// All effect pipelines reuse the built-in vertex function.
     library: Object<dyn MTLLibrary>,
     instances: Object<dyn MTLRenderPipelineState>,
     quads: Object<dyn MTLRenderPipelineState>,
@@ -185,7 +184,7 @@ pub(crate) struct Metal {
     nearest: Object<dyn MTLSamplerState>,
     linear: Object<dyn MTLSamplerState>,
     textures: Vec<Option<Slot>>,
-    /// Bound while a batch shows no picture.
+    /// Fallback texture when no picture is bound.
     nothing: Texture,
     glyphs: Texture,
     streams: [Stream; AHEAD],
@@ -277,15 +276,15 @@ impl Metal {
             .ok_or_else(|| lacking("command buffer"))
     }
 
-    /// Memory both processors see, filled with zeros.
+    /// Zero-initialized buffer shared by the CPU and GPU.
     fn buffer(&self, length: usize) -> Result<Object<dyn MTLBuffer>, BackendError> {
         self.device
             .newBufferWithLength_options(length, MTLResourceOptions::StorageModeShared)
             .ok_or_else(|| lacking("memory left"))
     }
 
-    /// Copies `height` rows onto one page after all work submitted so far. Rows that `texels` is
-    /// too short for become transparent.
+    /// Queues a page upload after prior submissions. Missing rows remain transparent because
+    /// the staging buffer starts zeroed.
     fn upload(
         &self,
         onto: &ProtocolObject<dyn MTLTexture>,
@@ -311,8 +310,7 @@ impl Metal {
         Ok(())
     }
 
-    /// Copies the parts of a recording into this submission's memory and returns where each
-    /// one begins.
+    /// Appends recording data to the submission buffer and returns each part's byte offset.
     fn stream(&mut self, parts: [&[u8]; 3]) -> Result<[usize; 3], BackendError> {
         let total: usize = parts.iter().map(|part| part.len()).sum();
         let used = self.streams[self.current].used;
@@ -450,7 +448,7 @@ impl Metal {
         let [width, height] = recording.size.map(|edge| 2.0 / edge as f32);
         let mut last: Option<Batch> = None;
         for batch in &recording.batches {
-            // One without a picture keeps the last one, which saves changing it twice.
+            // Batches that never sample a picture can leave the previous texture bound.
             let texture = batch.texture.or(last.and_then(|last| last.texture));
             let batch = Batch { texture, ..*batch };
             self.draw(
@@ -533,6 +531,7 @@ impl Backend for Metal {
             if page.new {
                 self.glyphs = glyph_texture(&self.device, page.size)?;
             }
+            // Pack rectangles in blit order with no row padding: each coverage texel is one byte.
             let mut texels = Vec::new();
             for part in page.parts {
                 let [x, y, width, height] = part.map(|edge| edge as usize);
@@ -627,7 +626,7 @@ impl Backend for Metal {
                 .as_ref()
                 .is_some_and(|l| l.presentsWithTransaction());
             match drawable {
-                // While the window is being resized, both have to change together.
+                // Present in the same transaction as the window resize.
                 Some(drawable) if in_step => {
                     commands.commit();
                     commands.waitUntilScheduled();
@@ -682,11 +681,11 @@ impl Backend for Metal {
     }
 }
 
-/// Copies `bytes` into `buffer`, whose length the caller has checked.
 fn copy(bytes: &[u8], buffer: &ProtocolObject<dyn MTLBuffer>, start: usize) {
     assert!(start + bytes.len() <= buffer.length());
     let onto = buffer.contents().cast::<u8>();
-    // The GPU reads this part only after the submission that the copy belongs to.
+    // SAFETY: The checked range is in shared storage separate from `bytes`. No in-flight
+    // submission uses this range, and the GPU reads it only after commit.
     unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), onto.as_ptr().add(start), bytes.len()) };
 }
 

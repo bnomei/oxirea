@@ -1,4 +1,4 @@
-//! A full-screen view on iOS and iPadOS.
+//! UIKit scene ownership, input, and display updates for the full-screen game view.
 #![allow(unsafe_code)]
 
 use super::apple::{frame, frame_now, Engine, View};
@@ -23,10 +23,9 @@ use objc2_ui_kit::{
 use std::cell::{Cell, OnceCell, RefCell};
 
 thread_local! {
-    /// Handed to the first application window.
+    /// Consumed once, after the first application window lays out the view.
     static START: Cell<Option<Box<Start>>> = const { Cell::new(None) };
-    /// The game outlives its scene: the system may take a scene away in the background and
-    /// connect a new one later.
+    /// Retain the game across scene disconnections while the app is in the background.
     static GAME: OnceCell<Retained<GameView>> = const { OnceCell::new() };
     static CONNECTION: RefCell<Option<Connection>> = const { RefCell::new(None) };
 }
@@ -156,7 +155,7 @@ define_class!(
             });
         }
 
-        /// The game saves now: the process may never run again.
+        /// Deliver suspension immediately so the game can save before iOS stops callbacks.
         #[unsafe(method(sceneDidEnterBackground:))]
         fn background(&self, _: &UIScene) {
             self.with_game(|game| {
@@ -209,7 +208,7 @@ define_class!(
 struct State {
     engine: Engine,
     suspended: Cell<bool>,
-    /// Keeps the game from loading before the first layout tells its size.
+    /// Defer startup until layout provides the initial view size.
     started: Cell<bool>,
 }
 
@@ -403,7 +402,7 @@ impl View for GameView {
 
     fn serve(&self, host: &mut Host) {
         host.resize = None;
-        // Looked up only when needed, because that alone takes iOS longer than drawing a scene.
+        // Avoid a system pasteboard lookup on frames without clipboard requests.
         if let Some(text) = host.copied.take() {
             let board = UIPasteboard::generalPasteboard();
             // SAFETY: The text is a string.
@@ -417,7 +416,7 @@ impl View for GameView {
         }
     }
 
-    /// Apps do not end themselves here. A failure ends in the crash log, where it can be found.
+    /// iOS manages app termination. Ignore normal exits and report failures as panics.
     fn stop(&self, result: Result<(), RunError>) {
         if let Err(error) = result {
             panic!("{error}");
@@ -425,7 +424,7 @@ impl View for GameView {
     }
 }
 
-/// The key with a usage number of the USB keyboard page.
+/// Maps USB HID keyboard usages to game keys.
 fn key(usage: isize) -> Option<Key> {
     use Key::*;
     const ROWS: [(isize, &[Key]); 4] = [

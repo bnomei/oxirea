@@ -9,28 +9,10 @@
 [![Discord](https://flat.badgen.net/badge/discord/bnomei?color=7289da&icon=discord&label)](https://discordapp.com/users/bnomei)
 [![Buymecoffee](https://flat.badgen.net/badge/icon/donate?icon=buymeacoffee&color=FF813F&label)](https://www.buymeacoffee.com/bnomei)
 
-Oxirea is a Rust library for 2D games on iOS, macOS, and Linux built to use almost no CPU
-when nothing is happening. Your frame callback can run at the display refresh rate during play
-and let the loop sleep on a static screen. Oxirea handles platform events and renders with Metal
-on Apple platforms and OpenGL ES on Linux.
-
-**Latest release:** [Oxirea 0.1.1](CHANGELOG.md) fixes iOS scene handling for external displays.
-Minor `0.x` releases may change the public API. [CI](.github/workflows/ci.yml) runs the same
-pixel tests on macOS and Linux and builds the examples for the iOS simulator.
-
-**Near-zero idle CPU** · **Recorded scenes** · **Touch and mouse gestures** · **Headless tests**
-
-## When Oxirea fits
-
-Use Oxirea when you want idle screens to stop updating and drawing until something changes.
-A puzzle game can animate a move at the display refresh rate, then sleep until the next tap.
-You can also replay the move in a test without opening a window because the simulation stays
-independent of the window and renderer.
-
-Your game owns entities, rules, layout, audio, networking, and persistence. You can use plain
-Rust structs, an ECS such as [Moirai](https://github.com/bnomei/moirai), or a signal graph such
-as [Wyrd](https://github.com/bnomei/wyrd). Neither library is a dependency. See
-[vision and scope](docs/concepts/vision-and-scope.md) for the integration boundaries.
+Oxirea handles windows, input, and 2D rendering for Rust games. It uses Metal on iOS and macOS
+and OpenGL ES on Linux. Your frame callback updates the game, draws a scene, and decides when
+to run again. For example, return `Flow::Continue` during an animation and `Flow::Wait` once
+the game needs another tap.
 
 ## Quickstart
 
@@ -39,8 +21,7 @@ XWayland, EGL, and OpenGL ES 3. For iOS, see [Run the examples](#run-the-example
 
 ### Add Oxirea to a new project
 
-The Cargo package is `oxirea-for-games`. The Rust library is `oxirea`, so you import it with
-`use oxirea::prelude::*;`. The `--rename` flag also keeps the dependency key short in `Cargo.toml`.
+Install `oxirea-for-games` and import it as `oxirea`:
 
 ```bash
 cargo new color-switch
@@ -83,9 +64,7 @@ fn main() -> Result<(), RunError> {
 }
 ```
 
-Run `cargo run`. Click the blue panel to turn it gold. Click outside it and the color stays
-the same. Click the panel again to turn it blue. Between events, `Flow::Wait` lets Oxirea sleep
-instead of running the callback every refresh.
+Run `cargo run`. Clicking the panel toggles its color. Clicks outside the panel have no effect.
 
 ## How a frame works
 
@@ -106,10 +85,9 @@ Input → Touch::update → game rules → Scene → Touch::draw → window
 4. Return a `Flow`. Use `Continue` for animation, `Wait` for idle screens, or `WaitFor` for
    a deadline. A worker can request a frame through `Host::waker()`.
 
-## Learn through tiered examples
+## Examples
 
-The 13 lessons in `oxirea::examples` run as doctests. From an Oxirea checkout, run
-`cargo doc --no-deps --all-features --open` and open **examples** to follow the lessons in order.
+The [documentation index](docs/README.md) lists all 13 examples by task.
 
 | Tier | Start here | What you build |
 | --- | --- | --- |
@@ -120,7 +98,7 @@ The 13 lessons in `oxirea::examples` run as doctests. From an Oxirea checkout, r
 
 ### Run the examples
 
-From the repository root, run a program with a native window:
+From the repository root:
 
 ```bash
 cargo run --locked --example hello      # Count taps on a button
@@ -130,9 +108,7 @@ cargo run --locked --example pond       # Combine a cached backdrop with a water
 ```
 
 Oxirea supports iOS 14 and later. On an Apple silicon Mac with Xcode and rustup, boot an iOS 16+
-simulator and run `scripts/run_ios_example.sh pond`. The [script](scripts/run_ios_example.sh)
-builds, installs, and launches the app. It includes `UILaunchScreen` in the app's `Info.plist`
-for full-screen layout.
+simulator and run [`scripts/run_ios_example.sh pond`](scripts/run_ios_example.sh).
 
 ## Features
 
@@ -150,32 +126,9 @@ without a graphics device. Use `Stage::new` to render offscreen and check pixels
 
 ## Performance
 
-### Static screens use almost no CPU
-
-In three Macroquad-to-Oxirea 0.1.1 migrations, median idle process CPU use fell from
-**468–985% to 0.0–1.5%**. Each median comes from three alternating Linux release runs with
-Mesa software rendering. On this scale, 100% is one logical core. A reading of 0.0% means
-the short sample registered no CPU use.
-
-The Macroquad builds kept drawing while idle. The Oxirea builds let static screens wait for
-input or a scheduled update instead of running a continuous frame loop. This measures the
-savings from skipping idle frames under software rendering; it does not compare rendering at
-matched frame rates or predict the same percentages on a hardware GPU.
-
-### Moving sprites at 60 Hz
-
-In a 1280 × 720 window at 60 Hz, the moving-sprite workload used **1.37 ms of process CPU time
-per frame** for 10,000 sprites. This measures CPU use across the process, not GPU time or
-elapsed time between frames.
-
-| Moving sprites | Oxirea (Metal) | Macroquad (Metal) | Macroquad (OpenGL) |
-| ---: | ---: | ---: | ---: |
-| 1,000 | 1.11 ms | 1.55 ms | 2.08 ms |
-| 10,000 | 1.37 ms | 4.08 ms | 4.17 ms |
-
-These results come from an M4 MacBook Air running macOS 27.2, Rust 1.99, and Macroquad 0.4
-with Miniquad 0.4.11. The [performance model](docs/concepts/performance-model.md) separates
-this comparison from the repository benchmarks and explains batching and redraw costs.
+`Flow::Wait` skips callbacks between events. Even with `Flow::Continue`, Oxirea can skip a
+repaint when the recorded commands and sampled textures are unchanged. See the
+[performance model](docs/concepts/performance-model.md) for batching, caching, and measurements.
 
 ## Development
 
@@ -188,11 +141,11 @@ cargo build --examples --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
 ```
 
-## Reference and next steps
+## Reference
 
 - [Documentation index](docs/README.md): find a lesson, API contract, or test command.
 - [Crate overview](src/lib.rs): check coordinate systems and public exports.
-- [Changelog](CHANGELOG.md): review API changes before updating your dependency.
+- [Changelog](CHANGELOG.md): minor `0.x` releases may change the public API.
 
 ## License
 

@@ -30,7 +30,7 @@ impl TextureId {
     }
 }
 
-/// A rectangle of a loaded picture. A plain copyable value that can sit on an entity.
+/// A rectangular region of an atlas page or render target. Copying it does not copy pixels.
 ///
 /// Regions come from [`AtlasBuilder::add`] and [`Target::region`](crate::Target::region).
 /// Drawing one after its atlas or target is gone draws nothing.
@@ -72,8 +72,8 @@ impl Region {
     pub fn cell(self, width: u16, height: u16, index: u16) -> Self {
         let [left, top, w, h] = self.area;
         let columns = w.checked_div(width).unwrap_or(0);
-        // Multiplying by the inverse divides exactly in 16 bits, and a loop over cells of one
-        // sheet works the inverse out once.
+        // Reciprocal multiplication gives the exact quotient for a u16 index.
+        // The reciprocal can be hoisted out of loops over cells in the same sheet.
         let inverse = u64::from(u32::MAX / u32::from(columns.max(1))) + 1;
         let row = ((u64::from(index) * inverse) >> 32) as u32;
         let bottom = (row + 1) * u32::from(height);
@@ -237,7 +237,7 @@ impl fmt::Display for AtlasError {
 
 impl std::error::Error for AtlasError {}
 
-/// Premultiplied pixels with the outline of what is taken.
+/// Premultiplied pixels and a skyline tracking occupied space.
 pub(crate) struct Page {
     pub(crate) pixels: Vec<u8>,
     /// Right and bottom edge of everything placed.
@@ -257,7 +257,7 @@ impl Page {
         }
     }
 
-    /// Finds the highest free spot and takes it.
+    /// Reserves the leftmost placement with the smallest y coordinate.
     fn place(&mut self, width: u32, height: u32, limit: u32) -> Option<[u32; 2]> {
         let mut best: Option<(usize, u32)> = None;
         for start in 0..self.skyline.len() {
@@ -265,7 +265,7 @@ impl Page {
             if x + width > self.width {
                 break;
             }
-            // Only a spot above the best one counts, so the search along the steps ends early.
+            // Reject a candidate as soon as a skyline step reaches the height bound.
             let bound = best.map_or(limit + 1 - height, |(_, top)| top);
             let mut under = self.skyline[start..]
                 .iter()
@@ -313,13 +313,13 @@ impl Page {
     }
 }
 
-/// Multiplies color by alpha, rounding to the nearest byte. Filtering and blending are only
-/// right on such pixels: a transparent neighbor then adds no color of its own.
-// Kept apart, because the compiler finds no vector instructions for it inside another loop.
+/// Premultiplies RGB by alpha, rounding to the nearest byte and preserving alpha.
+/// Transparent texels contribute no color during filtering or blending.
+// Keep this out of the row loop so the compiler can vectorize it independently.
 #[inline(never)]
 fn premultiply(from: &[u8], to: &mut [u8]) {
-    // Eight pixels at once: first what to multiply with, then all bytes alike. ARM needs no such
-    // help, because its vector loads take channels apart.
+    // Process eight pixels with per-byte multipliers; multiplying alpha by 255 preserves it.
+    // AArch64 uses the pixel loop below, which supports deinterleaving vector loads.
     let blocks = from.len() / 32 * 32 * usize::from(cfg!(not(target_arch = "aarch64")));
     let ((from, last_from), (to, last_to)) = (from.split_at(blocks), to.split_at_mut(blocks));
     let mut by = [255; 32];
@@ -339,7 +339,7 @@ fn premultiply(from: &[u8], to: &mut [u8]) {
     }
 }
 
-/// Multiplies two channels, exact for every pair: dividing by 255 with rounding.
+/// Returns `channel * by / 255`, rounded exactly for every pair of bytes.
 #[inline]
 fn scale(channel: u8, by: u8) -> u8 {
     let v = u16::from(channel) * u16::from(by) + 128;

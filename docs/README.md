@@ -1,10 +1,9 @@
 # Oxirea documentation
 
-Start with the [quickstart](../README.md#quickstart) to build a clickable panel. If you have an
-Oxirea checkout, run `cargo run --locked --example hello` to try the [tap counter](../examples/hello.rs)
-without creating a project.
+[Build a clickable panel](../README.md#quickstart) or run the [tap counter](../examples/hello.rs)
+from a checkout with `cargo run --locked --example hello`.
 
-## Find an example by task
+## Examples by task
 
 | Task | Example | API reference in source |
 | --- | --- | --- |
@@ -31,16 +30,11 @@ without creating a project.
 
 ## Build the API reference
 
-From the repository root, run:
-
 ```bash
 cargo doc --locked --no-deps --all-features --open
 ```
 
-Open `oxirea::examples` for the lesson sequence or search for a method such as
-`Graphics::resize_target` to check its errors and resource lifetime. Without `testkit`, Rustdoc
-omits `examples` and `testkit`. See the [manifest](../Cargo.toml) and [changelog](../CHANGELOG.md)
-for feature and version information.
+The `testkit` feature includes both `oxirea::examples` and `oxirea::testkit` in the reference.
 
 ## Check documentation changes
 

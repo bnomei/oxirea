@@ -1,4 +1,4 @@
-//! Recording: what a game pays for each sprite, shape and letter it asks for.
+//! Scene recording costs per sprite, shape, glyph, and stroke segment.
 
 #[path = "common.rs"]
 mod common;

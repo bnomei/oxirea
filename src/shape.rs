@@ -1,17 +1,13 @@
-//! Filled and outlined shapes as plain values, and joined strokes.
-//!
-//! A [`Shape`] is drawn from its outline's equation, not from triangles, so a circle is round
-//! at every size and every edge is smooth.
+//! Analytic shape outlines and joined strokes. The fragment shader evaluates each shape's
+//! outline, so scaling a circle does not require additional line segments.
 
 use crate::gpu::{paint, Instance};
 use crate::Color;
 use glam::Vec2;
 use std::{f32::consts::PI, ops::Range};
 
-/// How a shape looks. Plain data without a position, so it can sit on an entity.
-///
-/// Show it with [`Scene::shape`](crate::Scene::shape). Shapes measure in scene units, borders
-/// and corners included.
+/// Geometry and style for [`Scene::shape`](crate::Scene::shape). Sizes, border widths, and
+/// corner radii use scene units. Supply the position when drawing.
 ///
 /// # Examples
 ///
@@ -34,16 +30,15 @@ use std::{f32::consts::PI, ops::Range};
 pub struct Shape {
     /// The outline.
     pub form: Form,
-    /// Full width and height before turning.
+    /// Width and height before rotation.
     pub size: Vec2,
     /// Color inside the border. [`Color::TRANSPARENT`] leaves only the border.
     pub color: Color,
-    /// Thickness of the border, which lies inside the outline. An [`Form::Arc`] is all border.
+    /// Inset border width. For [`Form::Arc`], this sets the thickness of the ring.
     pub border: f32,
     /// Color of the border.
     pub border_color: Color,
-    /// The part that sits on the given position and the point the shape turns around, as a
-    /// fraction of the size.
+    /// Position and rotation pivot as a fraction of `size`. The default is the center.
     pub anchor: Vec2,
     /// Clockwise turn in radians.
     pub angle: f32,
@@ -67,9 +62,9 @@ pub enum Form {
     },
     /// Part of a ring with flat ends. Zero is twelve o'clock and one is a full clockwise turn.
     Arc {
-        /// Where it starts.
+        /// Start angle in clockwise turns.
         from: f32,
-        /// Where it ends.
+        /// End angle in clockwise turns.
         to: f32,
     },
 }
@@ -169,9 +164,8 @@ impl Shape {
         Self { angle, ..self }
     }
 
-    /// Packs the shape for the GPU. Details are stored as shares of the size, so they keep their
-    /// precision whatever a scene unit means.
-    // Inlined for good: the form is known where a shape is written, so one branch remains.
+    /// Packs the shape for the GPU, encoding border width and corner radius relative to size.
+    // Force inlining so callers with a known form can eliminate the other match branches.
     #[allow(clippy::inline_always)]
     #[inline(always)]
     pub(crate) fn instance(&self, at: Vec2) -> Instance {
@@ -304,7 +298,7 @@ pub(crate) fn stroke(points: &[Vec2], width: f32, mut quad: impl FnMut([Edge; 4]
     }
 }
 
-/// Closes the notch outside a sharp turn. Kept apart, because few turns are.
+/// Fills the outer gap at a beveled join. Kept out of line for the uncommon sharp-turn case.
 #[cold]
 #[inline(never)]
 fn fill(at: Vec2, end: Vec2, start: Vec2, quad: &mut impl FnMut([Edge; 4])) {

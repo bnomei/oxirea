@@ -1,13 +1,13 @@
 //! Ordered input events and the state derived from them once per frame.
 //!
-//! Every backend reports the same [`Event`] vocabulary in arrival order. [`Input`] keeps
-//! that order for text editors and also answers the usual "is it held" questions. Losing
-//! focus releases every key and cancels every pointer, so nothing stays stuck down.
+//! Every backend reports the same [`Event`] vocabulary in arrival order. [`Input`] preserves
+//! that order for text input and derives held-key and pointer state. Losing focus releases
+//! every key and cancels every pointer to prevent stale contacts or held keys.
 
 use glam::Vec2;
 use std::collections::HashSet;
 
-/// Something the platform reported since the previous frame.
+/// A platform event received since the previous frame.
 ///
 /// Positions are window points with the origin at the top left, the same units the
 /// window canvas draws in.
@@ -54,11 +54,11 @@ pub enum Event {
 /// One pointer event.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Pointer {
-    /// Which pointer moved.
+    /// Contact or mouse button associated with this event.
     pub id: PointerId,
-    /// What happened to it.
+    /// Contact or hover transition.
     pub phase: PointerPhase,
-    /// Where it is, in window points.
+    /// Position in window points.
     pub position: Vec2,
 }
 
@@ -82,7 +82,7 @@ pub enum MouseButton {
     Middle,
 }
 
-/// Step in a pointer's life.
+/// A pointer contact or hover transition.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum PointerPhase {
     /// The mouse moved with no button pressed. Fingers never hover.
@@ -93,9 +93,9 @@ pub enum PointerPhase {
     Move,
     /// Contact ended normally.
     Up,
-    /// The system took the contact away. Undo its effect instead of completing it.
+    /// The system cancelled the contact. Undo its effect instead of completing it.
     Cancel,
-    /// The mouse left the window with no button pressed, so nothing is under it anymore.
+    /// The mouse left the window with no button pressed, ending hover tracking.
     Leave,
 }
 
@@ -144,10 +144,10 @@ keys! {
     PadDecimal, PadDivide, PadMultiply, PadSubtract, PadAdd, PadEnter, PadEqual,
 }
 
-/// This frame's events with the key and pointer state they lead to.
+/// This frame's events and the resulting key and pointer state.
 ///
 /// Everything here lasts for one frame. A game with a fixed step reads [`Touch`](crate::Touch)
-/// instead, which keeps taps and key presses until a step has seen them.
+/// instead, which retains taps and key presses until a step consumes them.
 #[derive(Debug, Default)]
 pub struct Input {
     events: Vec<Event>,
