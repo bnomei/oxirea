@@ -793,7 +793,7 @@ impl Graphics {
         onto: Attachment,
         recording: &mut Recording,
     ) {
-        let Some(scissor) = lens.scissor(run.clip) else {
+        let Some(scissor) = lens.scissor(tape.clip(run.clip)) else {
             return;
         };
         let edges = lens.edges(scissor);
@@ -835,7 +835,7 @@ impl Graphics {
         recording: &mut Recording,
     ) -> Option<&'t Run> {
         let (first, count) = (run.first as usize, run.count as usize);
-        let scissor = lens.scissor(run.clip)?;
+        let scissor = lens.scissor(tape.clip(run.clip))?;
         let texture = match run.texture {
             None => None,
             Some(id) => match self.slot(id) {
