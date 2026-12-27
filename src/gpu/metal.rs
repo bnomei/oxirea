@@ -117,11 +117,12 @@ fragment float4 oxi_fragment(OxiPixel in [[stage_in]],
                              sampler sampling [[sampler(0)]]) {
     constexpr sampler smooth(filter::linear, address::clamp_to_edge);
     uint kind = in.paint & 15u;
-    float2 at = clamp(in.at, in.box.xy, in.box.zw);
     if (kind == OXI_PICTURE) {
+        float2 at = clamp(in.at, in.box.xy, in.box.zw);
         return in.color * page.sample(sampling, at, in.paint >> 8u, level(0.0));
     }
     if (kind == OXI_GLYPH) {
+        float2 at = clamp(in.at, in.box.xy, in.box.zw);
         return in.color * glyphs.sample(smooth, at, 0u, level(0.0)).r;
     }
     return oxi_shape(in.paint, in.at, in.color, in.box, in.edge);
