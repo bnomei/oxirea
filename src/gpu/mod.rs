@@ -167,10 +167,22 @@ impl Recording {
             && self.clear == other.clear
             && self.glyphs == other.glyphs
             && self.batches == other.batches
-            && bytes_of(&self.instances) == bytes_of(&other.instances)
-            && bytes_of(&self.vertices) == bytes_of(&other.vertices)
-            && bytes_of(&self.params) == bytes_of(&other.params)
+            && same(&self.instances, &other.instances)
+            && same(&self.vertices, &other.vertices)
+            && same(&self.params, &other.params)
     }
+}
+
+/// Compares bytes, the last few first. What moves is mostly drawn above what stands still, so
+/// a frame that changed shows it there.
+fn same<T: Plain>(some: &[T], others: &[T]) -> bool {
+    let (some, others) = (bytes_of(some), bytes_of(others));
+    if some.len() != others.len() || some.is_empty() {
+        // Comparing no bytes at the address of a list that never held any is slow with AVX-512.
+        return some.len() == others.len();
+    }
+    let rest = some.len().saturating_sub(4096);
+    some[rest..] == others[rest..] && some[..rest] == others[..rest]
 }
 
 /// Plain data without padding, safe to hand to a GPU byte by byte.
