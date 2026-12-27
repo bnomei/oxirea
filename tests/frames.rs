@@ -113,6 +113,17 @@ fn a_scene_kept_for_many_frames_shows_every_change() {
     assert_eq!(show(&mut stage, &[&above], half), [Color::BLACK; 2]);
     assert_eq!(show(&mut stage, &[&above], whole), [Color::BLACK, blue]);
 
+    // Shares a draw call with the ground until it is clipped.
+    assert_eq!(show(&mut stage, &[&ground, &above], whole), [red, blue]);
+    let sliver = Group {
+        clip: Some(Rect::new(4.0, 0.0, 1.0, 4.0)),
+        ..Group::default()
+    };
+    above.clear();
+    above.group(sliver, |scene| scene.panel(RIGHT, 0.0, blue));
+    let both = [&ground, &above];
+    assert_eq!(show(&mut stage, &both, whole), [red, Color::BLACK]);
+
     // Two copies that go on differently.
     let mut copy = ground.clone();
     ground.panel(RIGHT, 0.0, green);
