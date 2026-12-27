@@ -72,11 +72,11 @@ impl Image {
         height: u32,
         mut paint: impl FnMut(Vec2) -> Color,
     ) -> Result<Self, ImageError> {
-        let mut pixels = Vec::with_capacity(byte_count(width, height)?);
-        for y in 0..height {
-            for x in 0..width {
+        let mut pixels = vec![0; byte_count(width, height)?];
+        for (y, row) in (0..height).zip(pixels.chunks_exact_mut(width as usize * 4)) {
+            for (x, pixel) in (0..width).zip(row.chunks_exact_mut(4)) {
                 let Color { r, g, b, a } = paint(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
-                pixels.extend_from_slice(&[r, g, b, a]);
+                pixel.copy_from_slice(&[r, g, b, a]);
             }
         }
         Self::from_rgba8(width, height, pixels)

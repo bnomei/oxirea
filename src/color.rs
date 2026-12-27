@@ -61,17 +61,19 @@ impl Color {
     #[inline]
     pub fn mix(self, other: Self, amount: f32) -> Self {
         // Whole numbers from here on: turning one float into an integer is cheaper than four.
-        let amount = (amount.clamp(0.0, 1.0) * 65536.0) as i32;
-        let channel = |from: u8, to: u8| {
-            let (from, to) = (i32::from(from), i32::from(to));
-            (from + (((to - from) * amount + 0x8000) >> 16)) as u8
+        let amount = (amount.clamp(0.0, 1.0) * 65536.0) as i32 as u64;
+        // Two channels at a time, each with 32 bits to itself.
+        let pair = |low: u8, high: u8| u64::from(low) | u64::from(high) << 32;
+        let blend = |from: u64, to: u64| {
+            // A channel that falls borrows from the one above and gives it back in the sum.
+            let change = to.wrapping_sub(from).wrapping_mul(amount);
+            let sum = (from << 16).wrapping_add(change) + 0x8000_0000_8000;
+            let [_, _, low, _, _, _, high, _] = sum.to_le_bytes();
+            [low, high]
         };
-        Self {
-            r: channel(self.r, other.r),
-            g: channel(self.g, other.g),
-            b: channel(self.b, other.b),
-            a: channel(self.a, other.a),
-        }
+        let [r, g] = blend(pair(self.r, self.g), pair(other.r, other.g));
+        let [b, a] = blend(pair(self.b, self.a), pair(other.b, other.a));
+        Self { r, g, b, a }
     }
 
     #[inline]
