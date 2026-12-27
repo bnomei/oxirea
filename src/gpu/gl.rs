@@ -158,12 +158,13 @@ impl Gl {
         unsafe {
             let gl = glow::Context::from_loader_function(|name| context.function(name));
             let vertex = [PRELUDE, SHARED_SHADER, VERTEX_OUT];
+            let name = "built into Oxirea";
             let fragment = [PRELUDE, SHARED_SHADER, FRAGMENT_IN, FRAGMENT].concat();
-            let link = |main: &str| {
-                let vertex = vertex.concat() + main;
-                program(&gl, "built into Oxirea", &vertex, &fragment)
-            };
+            // Both programs paint pixels the same way, so the driver compiles that part once.
+            let fragment = shader(&gl, name, glow::FRAGMENT_SHADER, &fragment)?;
+            let link = |main: &str| program(&gl, name, &(vertex.concat() + main), fragment);
             let (instances, quads) = (link(INSTANCE_VERTEX)?, link(QUAD_VERTEX)?);
+            gl.delete_shader(fragment);
             let array = gl.create_vertex_array().map_err(BackendError)?;
             gl.bind_vertex_array(Some(array));
             let stream = gl.create_buffer().map_err(BackendError)?;
@@ -420,7 +421,12 @@ impl Backend for Gl {
         );
         let vertex = [&define, SHARED_SHADER, VERTEX_OUT, INSTANCE_VERTEX].concat();
         let fragment = [&define, FRAGMENT_IN, EFFECT_BEFORE, source, EFFECT_AFTER].concat();
-        let program = unsafe { program(&self.gl, name, &vertex, &fragment) }?;
+        let program = unsafe {
+            let fragment = shader(&self.gl, name, glow::FRAGMENT_SHADER, &fragment)?;
+            let program = program(&self.gl, name, &vertex, fragment);
+            self.gl.delete_shader(fragment);
+            program?
+        };
         self.effects.push(program);
         Ok(())
     }
@@ -555,7 +561,32 @@ unsafe fn set_sampling(gl: &glow::Context, kind: u32, filter: u32) {
     }
 }
 
-/// Links a program and points its samplers at their units. `name` appears in errors.
+/// Compiles one half of a program. `name` appears in errors.
+///
+/// # Safety
+///
+/// `gl` must be current.
+unsafe fn shader(
+    gl: &glow::Context,
+    name: &str,
+    kind: u32,
+    source: &str,
+) -> Result<glow::Shader, BackendError> {
+    unsafe {
+        let shader = gl.create_shader(kind).map_err(BackendError)?;
+        gl.shader_source(shader, source);
+        gl.compile_shader(shader);
+        if !gl.get_shader_compile_status(shader) {
+            let log = gl.get_shader_info_log(shader);
+            gl.delete_shader(shader);
+            return Err(shader_error(name, &log));
+        }
+        Ok(shader)
+    }
+}
+
+/// Links a program and points its samplers at their units. `name` appears in errors. The
+/// fragment shader stays with the caller, who may use it again.
 ///
 /// # Safety
 ///
@@ -564,27 +595,15 @@ unsafe fn program(
     gl: &glow::Context,
     name: &str,
     vertex: &str,
-    fragment: &str,
+    fragment: glow::Shader,
 ) -> Result<Program, BackendError> {
     unsafe {
+        let vertex = shader(gl, name, glow::VERTEX_SHADER, vertex)?;
         let id = gl.create_program().map_err(BackendError)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, vertex),
-            (glow::FRAGMENT_SHADER, fragment),
-        ] {
-            let shader = gl.create_shader(kind).map_err(BackendError)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            let compiled = gl.get_shader_compile_status(shader);
-            let log = gl.get_shader_info_log(shader);
-            gl.attach_shader(id, shader);
-            // Lives on until the program goes.
-            gl.delete_shader(shader);
-            if !compiled {
-                gl.delete_program(id);
-                return Err(shader_error(name, &log));
-            }
-        }
+        gl.attach_shader(id, vertex);
+        gl.attach_shader(id, fragment);
+        // Lives on until the program goes.
+        gl.delete_shader(vertex);
         gl.link_program(id);
         if !gl.get_program_link_status(id) {
             let log = gl.get_program_info_log(id);
