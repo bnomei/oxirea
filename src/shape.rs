@@ -267,22 +267,26 @@ pub(crate) fn stroke(points: &[Vec2], width: f32, mut quad: impl FnMut([Edge; 4]
         .map(|pair| {
             let side = (pair[1] - pair[0]).perp().normalize_or_zero();
             (pair[0], pair[1], side)
-        })
-        .peekable();
-    let Some(&first) = segments.peek() else {
+        });
+    let Some(first) = segments.next() else {
         return;
     };
-    let last = segments.clone().next_back().unwrap_or(first);
-    let closed = first.0 == last.1 && segments.clone().nth(1).is_some();
+    let last = segments
+        .clone()
+        .next_back()
+        .filter(|last| first.0 == last.1);
+    let closed = last.map(|_| first);
     // Offset from a shared point to the corner on the left, unless it would stick out too far.
     let corner = |a: Vec2, b: Vec2| {
         let open = 1.0 + a.dot(b);
         (open * LONGEST_CORNER * LONGEST_CORNER >= 2.0).then(|| (a + b) / open * half)
     };
-    let before = closed.then(|| corner(last.2, first.2)).flatten();
+    let before = last.and_then(|last| corner(last.2, first.2));
     let mut start = before.unwrap_or(first.2 * half);
-    while let Some((from, to, side)) = segments.next() {
-        let next = segments.peek().copied().or(closed.then_some(first));
+    let mut segment = Some(first);
+    while let Some((from, to, side)) = segment {
+        segment = segments.next();
+        let next = segment.or(closed);
         let shared = next.and_then(|next| corner(side, next.2));
         let end = shared.unwrap_or(side * half);
         quad([
@@ -295,14 +299,17 @@ pub(crate) fn stroke(points: &[Vec2], width: f32, mut quad: impl FnMut([Edge; 4]
         if let (None, Some(next)) = (shared, next) {
             start = next.2 * half;
             let outside = -side.perp_dot(next.2).signum();
-            quad([
-                (to, Vec2::ZERO, 1),
-                (to, end * outside, 2),
-                (to, start * outside, 0),
-                (to, Vec2::ZERO, 1),
-            ]);
+            fill(to, end * outside, start * outside, &mut quad);
         }
     }
+}
+
+/// Closes the notch outside a sharp turn. Kept apart, because few turns are.
+#[cold]
+#[inline(never)]
+fn fill(at: Vec2, end: Vec2, start: Vec2, quad: &mut impl FnMut([Edge; 4])) {
+    let middle = (at, Vec2::ZERO, 1);
+    quad([middle, (at, end, 2), (at, start, 0), middle]);
 }
 
 #[cfg(test)]

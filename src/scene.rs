@@ -137,18 +137,24 @@ impl<Z> Scene<Z> {
         let bits = (width * 0.5 * self.tape.place.scale).to_bits();
         let bounds = [bits as u16, (bits >> 16) as u16, 0, 0];
         let scale = self.tape.place.scale;
-        stroke(points, width, |corners| {
-            self.tape.quad(None, |i| {
-                let (at, texel, side) = corners[i];
-                Vertex {
-                    at: (at + texel).into(),
-                    texel: (texel * scale).into(),
-                    bounds,
-                    color: color.bytes(),
-                    paint: paint::STROKE | side << paint::EXTRA,
-                }
-            });
-        });
+        stroke(
+            points,
+            width,
+            // Inlined for the same reason as `Scene::sprite`.
+            #[inline(always)]
+            |corners| {
+                self.tape.quad(None, |i| {
+                    let (at, texel, side) = corners[i];
+                    Vertex {
+                        at: (at + texel).into(),
+                        texel: (texel * scale).into(),
+                        bounds,
+                        color: color.bytes(),
+                        paint: paint::STROKE | side << paint::EXTRA,
+                    }
+                });
+            },
+        );
     }
 
     /// A filled triangle.
@@ -480,7 +486,9 @@ impl Tape {
     }
 
     /// Adds four corners in the group's units.
-    #[inline]
+    // Inlined for the same reason as `Scene::sprite`.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn quad(&mut self, texture: Option<TextureId>, corner: impl Fn(usize) -> Vertex) {
         self.count(RunKind::Quads, texture, self.vertices.len() / 4);
         let place = self.place;
