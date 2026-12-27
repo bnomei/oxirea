@@ -695,6 +695,9 @@ fn letters_that_come_later_join_the_ones_already_known() {
     let font = Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap();
     let mut stage = stage();
     let mut scene = Scene::new();
+    let empty = show(&mut stage, &scene);
+    scene.text(&font, " ", (4.0, 30.0), 24.0, INK);
+    assert_eq!(show(&mut stage, &scene), empty);
     scene.text(&font, "a", (4.0, 30.0), 24.0, INK);
     show(&mut stage, &scene);
     scene.text(&font, " W", (20.0, 30.0), 24.0, INK);

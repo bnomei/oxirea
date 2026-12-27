@@ -456,10 +456,10 @@ impl Tape {
         let mut pen = self.place.point(baseline);
         let size = size * self.place.scale;
         let color = self.place.color(color.bytes());
+        let first = self.instances.len();
         for glyph in font.glyphs(text) {
             let (advance, inked) = font.step(glyph);
             if inked {
-                self.count(RunKind::Text, None, self.instances.len());
                 // Until the scale is known: `half` holds the font size, `data` names the glyph.
                 self.instances.push(Instance {
                     center: pen.into(),
@@ -471,6 +471,12 @@ impl Tape {
                 });
             }
             pen.x += advance * size;
+        }
+        let count = self.instances.len() - first;
+        if count > 0 {
+            self.count(RunKind::Text, None, first);
+            let last = self.runs.len() - 1;
+            self.runs[last].count += count as u32 - 1;
         }
     }
 
