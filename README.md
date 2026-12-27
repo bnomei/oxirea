@@ -14,7 +14,7 @@ when nothing is happening. Your frame callback can run at the display refresh ra
 and let the loop sleep on a static screen. Oxirea handles platform events and renders with Metal
 on Apple platforms and OpenGL ES on Linux.
 
-**Status:** Oxirea 0.1.0 is the [first release](CHANGELOG.md).
+**Latest release:** [Oxirea 0.1.1](CHANGELOG.md) fixes iOS scene handling for external displays.
 Minor `0.x` releases may change the public API. [CI](.github/workflows/ci.yml) runs the same
 pixel tests on macOS and Linux and builds the examples for the iOS simulator.
 
