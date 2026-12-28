@@ -11,7 +11,30 @@ fn errors_say_what_was_wrong_with_which_value() {
     let short = Image::from_rgba8(2, 2, vec![0; 15]).unwrap_err();
     let mut stage = Stage::blind(4.0, 4.0);
     let empty = stage.graphics().create_target(0, 7, Filter::Linear);
-    let cases: [(&dyn Error, &[&str]); 9] = [
+    let mut texture = stage
+        .graphics()
+        .create_dynamic_texture(3, 1, Filter::Nearest)
+        .unwrap();
+    let short_upload = stage
+        .graphics()
+        .update_dynamic_texture(&mut texture, &[0; 8])
+        .unwrap_err();
+    let wrong_context = Stage::blind(4., 4.)
+        .graphics()
+        .update_dynamic_texture(&mut texture, &[0; 12])
+        .unwrap_err();
+    let duplicate = stage
+        .graphics()
+        .create_palette(&[Color::BLACK; 2])
+        .unwrap_err();
+    let indexed = AtlasBuilder::new(Filter::Nearest)
+        .add_indexed(1, 1, &[1], None, &[Color::WHITE])
+        .unwrap_err();
+    let cases: [(&dyn Error, &[&str]); 13] = [
+        (&short_upload, &["12", "8"]),
+        (&wrong_context, &["graphics context"]),
+        (&duplicate, &["unique"]),
+        (&indexed, &["indexed"]),
         (&atlas, &["9000x2", "8192"]),
         (&AtlasError::Full, &["256 pages"]),
         (&short, &["16 bytes", "15"]),

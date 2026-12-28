@@ -1,13 +1,13 @@
 //! Records drawing commands and named hit areas independently of the window and renderer.
 //!
-//! A scene owns its recording. References to atlas regions and targets do not keep the
-//! underlying graphics resources alive.
+//! A scene owns its recording. Texture and palette handles neither snapshot their
+//! pixels nor keep the underlying graphics resources alive.
 
 use crate::atlas::TextureId;
 use crate::font::Font;
 use crate::gpu::{paint, Instance, Vertex};
 use crate::shape::{line, stroke};
-use crate::{Color, Effect, Group, Rect, Region, Shape, Sprite};
+use crate::{Color, Effect, Filter, Group, Palette, Rect, Region, Shape, Sprite};
 use glam::{Vec2, Vec4};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -174,15 +174,11 @@ impl<Z> Scene<Z> {
     pub fn quad(&mut self, region: Option<Region>, corners: [Corner; 4]) {
         let (texture, origin, bounds, paint) = match region {
             Some(region) if region.is_empty() => return,
-            Some(Region {
-                texture,
-                page,
-                area,
-            }) => (
-                Some(texture),
-                Vec2::new(f32::from(area[0]), f32::from(area[1])),
-                area,
-                paint::PICTURE | u32::from(page) << paint::EXTRA,
+            Some(region) => (
+                Some(region.picture(None)),
+                Vec2::new(f32::from(region.area[0]), f32::from(region.area[1])),
+                region.area,
+                region.paint(),
             ),
             None => (None, Vec2::ZERO, [0; 4], paint::SOLID),
         };
@@ -282,11 +278,38 @@ pub(crate) enum RunKind {
     Quads,
 }
 
+/// A run shares one texture, the original slot layout and any palette override.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Picture {
+    pub texture: TextureId,
+    pub original: Option<Palette>,
+    pub palette: Option<Palette>,
+}
+
+impl Region {
+    fn picture(self, palette: Option<Palette>) -> Picture {
+        Picture {
+            texture: self.texture,
+            original: self.original.map(|(id, _)| id),
+            palette,
+        }
+    }
+
+    fn paint(self) -> u32 {
+        let flags = match self.original {
+            None => 0,
+            Some((_, Filter::Nearest)) => paint::INDEXED,
+            Some((_, Filter::Linear)) => paint::INDEXED | paint::LINEAR,
+        };
+        paint::PICTURE | flags | u32::from(self.page) << paint::EXTRA
+    }
+}
+
 /// Consecutive items that can share a draw call.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Run {
     pub kind: RunKind,
-    pub texture: Option<TextureId>,
+    pub texture: Option<Picture>,
     /// Clip ID for [`Tape::clip`]. Runs compare IDs rather than rectangles.
     pub clip: u32,
     pub order: i32,
@@ -493,11 +516,6 @@ impl Tape {
         if sprite.flip_y {
             half.y = -half.y;
         }
-        let Region {
-            texture,
-            page,
-            area,
-        } = sprite.region;
         let kind = match sprite.effect {
             None => RunKind::Instances,
             Some((effect, params)) => {
@@ -507,14 +525,14 @@ impl Tape {
         };
         self.push(
             kind,
-            Some(texture),
+            Some(sprite.region.picture(sprite.palette)),
             Instance {
                 center: center.into(),
                 half: half.into(),
-                data: area,
+                data: sprite.region.area,
                 angle: sprite.angle,
                 color: sprite.tint.bytes(),
-                paint: paint::PICTURE | u32::from(page) << paint::EXTRA,
+                paint: sprite.region.paint(),
             },
         );
     }
@@ -569,7 +587,7 @@ impl Tape {
 
     #[allow(clippy::inline_always)]
     #[inline(always)]
-    fn push(&mut self, kind: RunKind, texture: Option<TextureId>, mut instance: Instance) {
+    fn push(&mut self, kind: RunKind, texture: Option<Picture>, mut instance: Instance) {
         instance.center = self.place.point(instance.center.into()).into();
         instance.half = (Vec2::from(instance.half) * self.place.scale).into();
         instance.color = self.place.color(instance.color);
@@ -580,7 +598,7 @@ impl Tape {
     /// Transforms four corners from group to scene units.
     #[allow(clippy::inline_always)]
     #[inline(always)]
-    fn quad(&mut self, texture: Option<TextureId>, corner: impl Fn(usize) -> Vertex) {
+    fn quad(&mut self, texture: Option<Picture>, corner: impl Fn(usize) -> Vertex) {
         self.count(RunKind::Quads, texture, self.vertices.len() / 4);
         let place = self.place;
         let vertex = |i| {
@@ -598,7 +616,7 @@ impl Tape {
     /// A run can mix untextured items with items that share one texture. The first textured
     /// item determines the texture for the run.
     #[inline]
-    fn count(&mut self, kind: RunKind, texture: Option<TextureId>, first: usize) {
+    fn count(&mut self, kind: RunKind, texture: Option<Picture>, first: usize) {
         if self.runs.len() > self.floor {
             let last = self.runs.len() - 1;
             let run = &mut self.runs[last];
@@ -615,7 +633,7 @@ impl Tape {
     }
 
     #[cold]
-    fn start(&mut self, kind: RunKind, texture: Option<TextureId>, first: usize) {
+    fn start(&mut self, kind: RunKind, texture: Option<Picture>, first: usize) {
         if self.runs.len() == self.runs.capacity() {
             return self.grow(kind, texture, first);
         }
@@ -634,7 +652,7 @@ impl Tape {
     // Avoid saving registers for allocation when the run buffer already has space.
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, kind: RunKind, texture: Option<TextureId>, first: usize) {
+    fn grow(&mut self, kind: RunKind, texture: Option<Picture>, first: usize) {
         self.runs.reserve(1);
         self.start(kind, texture, first);
     }

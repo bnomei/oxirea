@@ -23,6 +23,8 @@ pub struct Config {
     #[cfg_attr(target_os = "ios", allow(dead_code))]
     pub(crate) size: Vec2,
     #[cfg_attr(target_os = "ios", allow(dead_code))]
+    pub(crate) fullscreen: bool,
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     pub(crate) icon: Option<Image>,
 }
 
@@ -32,8 +34,16 @@ impl Config {
         Self {
             title: title.to_owned(),
             size: Vec2::new(width.max(1) as f32, height.max(1) as f32),
+            fullscreen: false,
             icon: None,
         }
+    }
+
+    /// Requests a native fullscreen desktop window at startup. iOS already owns its window.
+    #[must_use]
+    pub fn fullscreen(mut self) -> Self {
+        self.fullscreen = true;
+        self
     }
 
     /// Shows `icon` in the Dock or task bar while the game runs. Apps in a bundle bring their

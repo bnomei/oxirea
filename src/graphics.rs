@@ -5,6 +5,8 @@
 //! renderer can reuse geometry without copying or comparing its bytes until a scene, view or
 //! resource generation changes.
 
+pub(crate) mod palette;
+
 use crate::atlas::TextureId;
 use crate::font::{raster_size, Glyphs};
 use crate::gpu::{
@@ -16,7 +18,7 @@ use crate::{Atlas, AtlasBuilder, Camera, Color, Effect, Image, Rect, Region, Sce
 use glam::{Vec2, Vec4};
 use std::fmt;
 
-/// Owns the atlases, render targets, and effects for one game or test stage.
+/// Owns textures, palettes, render targets and effects for one game or test stage.
 ///
 /// Load resources during startup or through [`Frame::graphics`](crate::Frame::graphics).
 /// Copying a handle does not extend a resource's lifetime. Regions from an unloaded atlas
@@ -36,6 +38,9 @@ pub struct Graphics {
     effects: Vec<(String, String)>,
     glyphs: Glyphs,
     window: Surface,
+    screen_pass: Option<Box<palette::ScreenPass>>,
+    palette_effect: Option<Effect>,
+    grids: Vec<palette::Grid>,
     /// Where the window's contents go: the window itself, or a texture on a test stage.
     onto: Attachment,
     /// Window size in pixels.
@@ -52,14 +57,16 @@ pub struct Graphics {
     spare: Vec<u64>,
 }
 
-/// One slot. Without an id it is free.
+/// A retired slot loses its ID immediately but stays allocated until frame end.
 struct Texture {
     id: Option<TextureId>,
-    /// Counts repaints of a target. Starts at a number no other picture ever has, so a reused
-    /// slot never passes for the picture it held before.
+    /// Changes on target repaints, picture uploads and palette edits. Each new
+    /// resource starts in its own range so reusing a slot invalidates old draws.
     version: u64,
     /// Present on targets.
     surface: Option<Box<Surface>>,
+    /// Present on color tables, which use the same upload and lifetime rules as images.
+    palette: Option<Box<palette::Table>>,
     /// Kept for resizing a target.
     filter: Filter,
 }
@@ -70,6 +77,7 @@ impl Texture {
             id: Some(id),
             version: id.first_version(),
             surface: target.map(|_| Box::default()),
+            palette: None,
             filter: target.unwrap_or(Filter::Nearest),
         }
     }
@@ -78,6 +86,7 @@ impl Texture {
         id: None,
         version: 0,
         surface: None,
+        palette: None,
         filter: Filter::Nearest,
     };
 }
@@ -87,10 +96,108 @@ impl Texture {
 struct Surface {
     next: Recording,
     shown: Recording,
+    /// Processed views are reused by position, even when the camera moves.
+    layers: Vec<Layer>,
+    used: usize,
     /// Whether `next` was recorded in this frame.
     recorded: bool,
     /// Whether the attachment still shows `shown`.
     valid: bool,
+}
+
+/// One run of identical processed cameras. The parent reserves its position in
+/// draw order while the layer records in viewport-local physical pixels.
+struct Layer {
+    camera: Camera,
+    /// The draw that composites this view into the parent recording.
+    batch: usize,
+    next: Recording,
+    scene: Option<Target>,
+    /// Needed only when a palette consumes a custom shader's output.
+    shaded: Option<Target>,
+}
+
+impl Surface {
+    fn restart(&mut self, size: [u32; 2], clear: Color) {
+        self.next.restart(size, clear.premultiplied());
+        self.used = 0;
+    }
+
+    fn layer(&mut self, camera: Camera, lens: &mut Lens, consecutive: bool) -> &mut Recording {
+        let [x, y, w, h] = lens.scissor(None).unwrap();
+        lens.offset -= Vec2::new(x as f32, y as f32);
+        lens.edges = [0, 0, w, h];
+        if !consecutive || self.layers[self.used - 1].camera != camera {
+            let batch = self.next.composite([x, y, w, h]);
+            self.next.sign(None);
+            if self.used == self.layers.len() {
+                self.layers.push(Layer {
+                    camera,
+                    batch,
+                    next: Recording::default(),
+                    scene: None,
+                    shaded: None,
+                });
+            }
+            let layer = &mut self.layers[self.used];
+            layer.camera = camera;
+            layer.batch = batch;
+            layer.next.restart([w, h], [0.; 4]);
+            self.used += 1;
+        }
+        &mut self.layers[self.used - 1].next
+    }
+}
+
+impl Recording {
+    /// Reserve a 1:1 picture in draw order. Bind the source only at submission,
+    /// once earlier targets are current and the layer's physical size is final.
+    fn composite(&mut self, scissor: [u32; 4]) -> usize {
+        self.cut();
+        let [x, y, w, h] = scissor;
+        let half = [w as f32 * 0.5, h as f32 * 0.5];
+        let index = self.batches.len();
+        self.batches.push(Batch {
+            kind: Kind::Instances,
+            texture: None,
+            palette: None,
+            scissor,
+            view: [1., 1., x as f32, y as f32],
+            first: self.instances.len() as u32,
+            count: 0,
+            params: self.params.len() as u32,
+        });
+        self.instances.push(Instance {
+            center: half,
+            half,
+            data: [0, 0, w as u16, h as u16],
+            angle: 0.,
+            color: [255; 4],
+            paint: paint::PICTURE,
+        });
+        self.params.push([0.; 4]);
+        index
+    }
+
+    fn bind(
+        &mut self,
+        index: usize,
+        input: TextureUse,
+        effect: Option<(Effect, [f32; 4])>,
+        palette: Option<TextureUse>,
+    ) {
+        let batch = &mut self.batches[index];
+        batch.count = 1;
+        batch.texture = Some(input);
+        batch.palette = palette;
+        batch.kind = match effect {
+            Some((effect, params)) => {
+                self.params[batch.params as usize] = params;
+                Kind::Effect(effect.0)
+            }
+            None => Kind::Instances,
+        };
+    }
 }
 
 /// An offscreen picture that scenes can be drawn onto. A plain copyable value.
@@ -109,9 +216,26 @@ impl Target {
     pub fn region(self) -> Region {
         Region {
             texture: self.id,
+            original: None,
             page: 0,
             area: [0, 0, self.size[0], self.size[1]],
         }
+    }
+}
+
+/// A fixed-size, writable RGBA picture. Its region stays valid across uploads.
+/// Free the GPU storage with [`Graphics::destroy_dynamic_texture`].
+pub struct DynamicTexture {
+    region: Region,
+    desc: TextureDesc,
+    /// Reused for straight-to-premultiplied RGBA conversion.
+    pixels: Vec<u8>,
+}
+
+impl DynamicTexture {
+    /// The whole picture, usable in a retained scene before or after an update.
+    pub fn region(&self) -> Region {
+        self.region
     }
 }
 
@@ -132,6 +256,17 @@ pub enum GraphicsError {
     Effect(String),
     /// The target no longer exists.
     TargetGone,
+    /// The writable picture belongs to another graphics context.
+    TextureGone,
+    /// Invalid colors, slot range, or palette binding.
+    Palette(&'static str),
+    /// The supplied pixels do not have the required byte length.
+    PixelLength {
+        /// Required bytes for this picture.
+        expected: usize,
+        /// Number of bytes supplied.
+        actual: usize,
+    },
     /// The graphics driver failed.
     Driver(String),
 }
@@ -149,6 +284,11 @@ impl fmt::Display for GraphicsError {
             ),
             Self::Effect(detail) => f.write_str(detail),
             Self::TargetGone => f.write_str("target no longer exists"),
+            Self::TextureGone => f.write_str("texture does not belong to this graphics context"),
+            Self::Palette(message) => f.write_str(message),
+            Self::PixelLength { expected, actual } => {
+                write!(f, "expected {expected} pixel bytes, got {actual}")
+            }
             Self::Driver(detail) => write!(f, "graphics driver failed: {detail}"),
         }
     }
@@ -181,6 +321,9 @@ impl Graphics {
             effects: Vec::new(),
             glyphs: Glyphs::default(),
             window: Surface::default(),
+            screen_pass: None,
+            palette_effect: None,
+            grids: Vec::new(),
             onto: Attachment::Window,
             size: [1, 1],
             scale: 1.0,
@@ -210,21 +353,121 @@ impl Graphics {
         self.backend
             .create_pictures(slot, desc, atlas.stride, &pages)?;
         self.put(slot, Texture::new(atlas.id, None));
+        for (palette, keys) in atlas.palettes {
+            let table = palette::Table::new(keys, Some(atlas.id));
+            if let Err(error) = self.load_palette(palette, table) {
+                self.unload(Atlas(atlas.id));
+                return Err(error);
+            }
+        }
         Ok(Atlas(atlas.id))
     }
 
-    /// Frees the pages of an atlas. Its regions draw nothing from now on.
+    /// Frees the atlas pages and their original color tables. Its regions stop
+    /// drawing. Separately created sprite palettes remain available to other atlases.
     pub fn unload(&mut self, atlas: Atlas) {
+        for index in 0..self.textures.len() {
+            let texture = &self.textures[index];
+            if texture
+                .palette
+                .as_ref()
+                .is_some_and(|table| table.owner == Some(atlas.0))
+            {
+                if let Some(id) = texture.id {
+                    self.free(id);
+                }
+            }
+        }
         self.free(atlas.0);
     }
 
-    /// Compiles an effect for [`Sprite::with_effect`](crate::Sprite::with_effect). `name`
+    /// Allocates a transparent, writable picture with a stable region.
+    ///
+    /// # Errors
+    /// Returns an error for an unsupported size or if allocation fails.
+    pub fn create_dynamic_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        filter: Filter,
+    ) -> Result<DynamicTexture, GraphicsError> {
+        self.check_size(width, height)?;
+        let desc = TextureDesc {
+            width,
+            height,
+            layers: 1,
+            filter,
+        };
+        let pixels = vec![0; width as usize * height as usize * 4];
+        let id = TextureId::new();
+        let slot = self.free_slot();
+        self.backend
+            .create_pictures(slot, desc, width, std::slice::from_ref(&pixels))?;
+        self.put(slot, Texture::new(id, None));
+        Ok(DynamicTexture {
+            region: Region {
+                texture: id,
+                original: None,
+                page: 0,
+                area: [0, 0, width as u16, height as u16],
+            },
+            desc,
+            pixels,
+        })
+    }
+
+    /// Replaces all texels from tightly packed, top-first straight-alpha RGBA8 bytes.
+    /// Retained scenes sampling the picture repaint on their next draw.
+    ///
+    /// # Errors
+    /// Returns an error for the wrong context, wrong byte count, or a driver failure.
+    pub fn update_dynamic_texture(
+        &mut self,
+        texture: &mut DynamicTexture,
+        rgba: &[u8],
+    ) -> Result<(), GraphicsError> {
+        if rgba.len() != texture.pixels.len() {
+            return Err(GraphicsError::PixelLength {
+                expected: texture.pixels.len(),
+                actual: rgba.len(),
+            });
+        }
+        self.write_dynamic_texture(texture, |pixels| crate::atlas::premultiply(rgba, pixels))
+    }
+
+    /// Writes premultiplied pixels directly into reusable upload storage.
+    pub(crate) fn write_dynamic_texture(
+        &mut self,
+        texture: &mut DynamicTexture,
+        write: impl FnOnce(&mut [u8]),
+    ) -> Result<(), GraphicsError> {
+        let slot = self
+            .slot(texture.region.texture)
+            .ok_or(GraphicsError::TextureGone)?;
+        write(&mut texture.pixels);
+        self.backend.create_pictures(
+            slot,
+            texture.desc,
+            texture.desc.width,
+            std::slice::from_ref(&texture.pixels),
+        )?;
+        self.textures[slot as usize].version += 1;
+        Ok(())
+    }
+
+    /// Frees a writable picture; its regions no longer draw.
+    pub fn destroy_dynamic_texture(&mut self, texture: DynamicTexture) {
+        self.free(texture.region.texture);
+    }
+
+    /// Compiles an effect for [`Sprite::with_effect`](crate::Sprite::with_effect)
+    /// or [`Camera::with_effect`]. `name`
     /// appears in error messages. Loading the same name and source again returns the first one.
     ///
     /// `source` defines `vec4 effect(vec2 uv)` in the part of GLSL that Metal shares. `uv` runs
     /// from `(0, 0)` at the top left of the picture to `(1, 1)`. The function can read
     /// `picture(uv)`, which never shows a neighboring picture, the picture's `size` in pixels
-    /// and the four `params` of the sprite. Colors are multiplied by their alpha.
+    /// and the four `params` of the sprite or camera. Colors are multiplied by their alpha.
     ///
     /// Write `2.0` for a float, never `2`: only Metal accepts both. Avoid the popular
     /// `fract(sin(x) * 43758.5)` noise, which differs from GPU to GPU.
@@ -312,13 +555,14 @@ impl Graphics {
     /// discards earlier window commands for this frame. Skipping it preserves the previous image.
     pub fn window(&mut self, clear: Color) -> Canvas<'_> {
         let surface = &mut self.window;
-        surface.next.restart(self.size, clear.premultiplied());
+        surface.restart(self.size, clear);
         surface.recorded = true;
         let scale = self.scale;
         Canvas {
             graphics: self,
             onto: Some(Attachment::Window),
             scale,
+            processing: false,
         }
     }
 
@@ -334,7 +578,7 @@ impl Graphics {
         if let Some(slot) = slot {
             let surface = self.surface(Attachment::Texture(slot));
             let size = target.size.map(u32::from);
-            surface.next.restart(size, clear.premultiplied());
+            surface.restart(size, clear);
             if !std::mem::replace(&mut surface.recorded, true) {
                 self.queue.push(slot);
             }
@@ -343,6 +587,7 @@ impl Graphics {
             graphics: self,
             onto: slot.map(Attachment::Texture),
             scale: 1.0,
+            processing: false,
         }
     }
 
@@ -354,12 +599,13 @@ impl Graphics {
     /// Returns an error when the target is gone or the driver fails.
     pub fn capture(&mut self, target: Target) -> Result<Image, GraphicsError> {
         let slot = self.slot(target.id).ok_or(GraphicsError::TargetGone)?;
-        self.paint(false)?;
+        self.paint(None)?;
         self.read(slot, target.size.map(u32::from))
     }
 
-    /// Copies what was drawn onto the window in this frame so far. Waits for the GPU, so keep
-    /// it to photos and tests.
+    /// Captures this frame's window, including camera effects and the final screen palette.
+    /// Before recording begins, the image is transparent. Capture waits for the GPU
+    /// and leaves the window commands pending for presentation.
     ///
     /// # Errors
     ///
@@ -368,16 +614,10 @@ impl Graphics {
         let [width, height] = self.size;
         let copy = self.create_target(width, height, Filter::Nearest)?;
         let slot = self.slot(copy.id).ok_or(GraphicsError::TargetGone)?;
-        let result = self.paint(false).and_then(|_| {
-            let mut next = std::mem::take(&mut self.window.next);
-            self.refresh(&mut next);
-            self.backend.begin();
-            let painted = self.backend.paint(Attachment::Texture(slot), &next);
-            self.backend.end();
-            self.window.next = next;
-            painted.map_err(GraphicsError::from)?;
-            self.read(slot, [width, height])
-        });
+        let window = self.window.recorded.then_some(Attachment::Texture(slot));
+        let result = self
+            .paint(window)
+            .and_then(|_| self.read(slot, [width, height]));
         self.free(copy.id);
         result
     }
@@ -392,7 +632,9 @@ impl Graphics {
 
     /// Paints what changed and shows it. Returns whether the window was painted.
     pub(crate) fn end_frame(&mut self) -> Result<bool, GraphicsError> {
-        let painted = self.paint(true);
+        let recorded = std::mem::take(&mut self.window.recorded);
+        let painted = self.paint(recorded.then_some(self.onto));
+        self.release_unused_grids();
         for slot in self.doomed.drain(..) {
             self.backend.destroy_texture(slot);
             self.textures[slot as usize] = Texture::FREE;
@@ -434,34 +676,47 @@ impl Graphics {
         }
     }
 
-    fn paint(&mut self, window: bool) -> Result<bool, GraphicsError> {
+    fn paint(&mut self, window: Option<Attachment>) -> Result<bool, GraphicsError> {
         self.glyphs.upload(&mut *self.backend)?;
+        let composition = window
+            .map(|onto| self.window_attachment(onto))
+            .transpose()?;
         let mut begun = false;
         let mut result = Ok(false);
         let mut queue = std::mem::take(&mut self.queue);
         for slot in queue.drain(..) {
-            let texture = &mut self.textures[slot as usize];
-            let mut surface = texture.surface.take().expect("only targets are queued");
-            surface.recorded = false;
-            let painted = self.show(Attachment::Texture(slot), &mut surface, &mut begun);
-            let texture = &mut self.textures[slot as usize];
-            texture.surface = Some(surface);
-            result = painted.and_then(|painted| {
-                texture.version += u64::from(painted);
-                result
-            });
+            result = self.paint_target(slot, &mut begun).and(result);
         }
         self.queue = queue;
-        if window && self.window.recorded {
+        if let (Some(onto), Some(composition)) = (window, composition) {
             let mut surface = std::mem::take(&mut self.window);
-            let painted = self.show(self.onto, &mut surface, &mut begun);
+            let painted = self
+                .show(composition, &mut surface, &mut begun, onto != self.onto)
+                .and_then(|changed| self.resolve_screen(composition, onto, changed, &mut begun));
             self.window = surface;
             result = result.and(painted);
         }
         if begun {
             self.backend.end();
         }
-        result.map_err(GraphicsError::from)
+        result
+    }
+
+    fn paint_target(
+        &mut self,
+        slot: TextureSlot,
+        begun: &mut bool,
+    ) -> Result<TextureUse, GraphicsError> {
+        let mut surface = self.textures[slot as usize].surface.take().unwrap();
+        surface.recorded = false;
+        let painted = self.show(Attachment::Texture(slot), &mut surface, begun, false);
+        let texture = &mut self.textures[slot as usize];
+        texture.surface = Some(surface);
+        texture.version += u64::from(painted?);
+        Ok(TextureUse {
+            slot,
+            version: texture.version,
+        })
     }
 
     /// Paints a surface unless it already shows the same thing.
@@ -470,13 +725,26 @@ impl Graphics {
         onto: Attachment,
         surface: &mut Surface,
         begun: &mut bool,
-    ) -> Result<bool, BackendError> {
-        self.refresh(&mut surface.next);
-        if surface.valid && surface.next.matches(&surface.shown) {
+        snapshot: bool,
+    ) -> Result<bool, GraphicsError> {
+        self.refresh(&mut surface.next)?;
+        self.release_layers(surface.layers.drain(surface.used..));
+        for layer in &mut surface.layers {
+            self.paint_layer(layer, &mut surface.next, begun, snapshot)?;
+        }
+        if !snapshot && surface.valid && surface.next.matches(&surface.shown) {
             return Ok(false);
         }
         if !std::mem::replace(begun, true) {
             self.backend.begin();
+        }
+        if snapshot {
+            // A capture can replace the screen palette's input, but never consumes
+            // the pending window commands or marks the real window as presented.
+            if self.screen_pass.is_some() {
+                surface.valid = false;
+            }
+            return Ok(self.backend.paint(onto, &surface.next)?);
         }
         surface.valid = false;
         surface.valid = self.backend.paint(onto, &surface.next)?;
@@ -485,15 +753,93 @@ impl Graphics {
         Ok(surface.valid)
     }
 
+    fn release_layers(&mut self, layers: impl IntoIterator<Item = Layer>) {
+        for layer in layers {
+            for target in [layer.scene, layer.shaded].into_iter().flatten() {
+                self.destroy_target(target);
+            }
+        }
+    }
+
+    fn intermediate(
+        &mut self,
+        target: &mut Option<Target>,
+        [w, h]: [u32; 2],
+    ) -> Result<TextureSlot, GraphicsError> {
+        let target = match target {
+            Some(t) => {
+                self.resize_target(t, w, h)?;
+                t
+            }
+            None => target.insert(self.create_target(w, h, Filter::Nearest)?),
+        };
+        Ok(self.slot(target.id).unwrap())
+    }
+
+    fn paint_layer(
+        &mut self,
+        layer: &mut Layer,
+        output: &mut Recording,
+        begun: &mut bool,
+        snapshot: bool,
+    ) -> Result<(), GraphicsError> {
+        let [w, h] = layer.next.size;
+        let slot = self.intermediate(&mut layer.scene, [w, h])?;
+        let next = &mut self.surface(Attachment::Texture(slot)).next;
+        if snapshot {
+            // The snapshot must leave the input available for the real frame.
+            next.clone_from(&layer.next);
+        } else {
+            std::mem::swap(next, &mut layer.next);
+        }
+        let painted = self.paint_target(slot, begun);
+        if !snapshot {
+            std::mem::swap(
+                &mut self.surface(Attachment::Texture(slot)).next,
+                &mut layer.next,
+            );
+        }
+        let mut input = painted?;
+        let mut effect = layer.camera.effect;
+        let mapping = layer
+            .camera
+            .palette
+            .and_then(|mode| self.mapping_table(mode).ok().map(|slot| (mode, slot)));
+        if effect.is_some() && mapping.is_some() {
+            let slot = self.intermediate(&mut layer.shaded, [w, h])?;
+            let next = &mut self.surface(Attachment::Texture(slot)).next;
+            next.restart([w, h], [0.; 4]);
+            next.composite([0, 0, w, h]);
+            next.bind(0, input, effect, None);
+            next.sign(None);
+            input = self.paint_target(slot, begun)?;
+        } else if let Some(old) = layer.shaded.take() {
+            self.destroy_target(old);
+        }
+        let mut table = None;
+        if let Some((mode, slot)) = mapping {
+            let (shader, params, binding) = self.mapping(mode, slot)?;
+            effect = Some((shader, params));
+            table = Some(binding);
+        }
+        output.bind(layer.batch, input, effect, table);
+        Ok(())
+    }
+
     /// Drops unused draws and updates glyph and texture versions before comparing recordings.
-    fn refresh(&self, recording: &mut Recording) {
+    fn refresh(&mut self, recording: &mut Recording) -> Result<(), BackendError> {
         recording.cut();
         recording.glyphs = self.glyphs.generation;
         for batch in &mut recording.batches {
             if let Some(used) = &mut batch.texture {
                 used.version = self.textures[used.slot as usize].version;
             }
+            if let Some(used) = &mut batch.palette {
+                self.upload_palette(used.slot)?;
+                used.version = self.textures[used.slot as usize].version;
+            }
         }
+        Ok(())
     }
 
     fn read(&mut self, slot: TextureSlot, [w, h]: [u32; 2]) -> Result<Image, GraphicsError> {
@@ -548,7 +894,10 @@ impl Graphics {
         if let Some(slot) = self.slot(id) {
             self.changes = self.changes.wrapping_add(1);
             let texture = &mut self.textures[slot as usize];
-            (texture.id, texture.surface) = (None, None);
+            texture.id = None;
+            if let Some(surface) = texture.surface.take() {
+                self.release_layers(surface.layers);
+            }
             self.queue.retain(|&queued| queued != slot);
             self.doomed.push(slot);
         }
@@ -565,6 +914,8 @@ pub struct Canvas<'a> {
     onto: Option<Attachment>,
     /// Pixels per canvas unit.
     scale: f32,
+    /// The last visible draw went into a camera layer.
+    processing: bool,
 }
 
 impl Canvas<'_> {
@@ -579,27 +930,57 @@ impl Canvas<'_> {
             return;
         };
         let graphics = &mut *self.graphics;
-        // Release the surface borrow so we can look up textures while recording.
-        let mut recording = std::mem::take(&mut graphics.surface(onto).next);
-        if let Some(lens) = Lens::new(camera, self.scale, recording.size) {
-            let source = Source {
-                scene: tape.edition(),
-                view: lens.view(),
-                edges: lens.edges,
-                textures: graphics.changes,
-                glyphs: graphics.glyphs.generation,
-            };
-            if !recording.keep(&source) {
-                if graphics.surface(onto).shown.has(source.scene) {
-                    // Measure only when copying a scene again, e.g. after the camera moves.
-                    tape.measure();
-                }
-                recording.cut();
-                graphics.copy_all(tape, &lens, onto, &mut recording);
-                recording.sign(source);
-            }
+        let textures = graphics.changes;
+        let glyphs = graphics.glyphs.generation;
+        let surface = graphics.surface(onto);
+        let Some(mut lens) = Lens::new(camera, self.scale, surface.next.size) else {
+            return;
+        };
+        let processed = camera.effect.is_some() || camera.palette.is_some();
+        let next = if processed {
+            surface.layer(camera, &mut lens, self.processing)
+        } else {
+            &mut surface.next
+        };
+        self.processing = processed;
+        let source = Source {
+            scene: tape.edition(),
+            view: lens.view(),
+            edges: lens.edges,
+            textures,
+            glyphs,
+        };
+        if next.keep(&source) {
+            return;
         }
-        graphics.surface(onto).next = recording;
+        // Release the surface borrow so we can look up textures while recording.
+        let mut recording = std::mem::take(next);
+        // Build block bounds only for a retained scene, never for a fresh tape each frame.
+        let retained = if processed {
+            surface.layers[surface.used - 1]
+                .scene
+                .and_then(|target| graphics.slot(target.id))
+                .is_some_and(|slot| {
+                    graphics
+                        .surface(Attachment::Texture(slot))
+                        .shown
+                        .has(source.scene)
+                })
+        } else {
+            surface.shown.has(source.scene)
+        };
+        if retained {
+            tape.measure();
+        }
+        recording.cut();
+        graphics.copy_all(tape, &lens, onto, &mut recording);
+        recording.sign(Some(source));
+        let surface = graphics.surface(onto);
+        if processed {
+            surface.layers[surface.used - 1].next = recording;
+        } else {
+            surface.next = recording;
+        }
     }
 }
 
@@ -834,21 +1215,24 @@ impl Graphics {
     ) -> Option<&'t Run> {
         let (first, count) = (run.first as usize, run.count as usize);
         let scissor = lens.scissor(tape.clip(run.clip))?;
-        let texture = match run.texture {
-            None => None,
-            Some(id) => match self.slot(id) {
-                Some(slot) if onto != Attachment::Texture(slot) => {
-                    Some(TextureUse { slot, version: 0 })
-                }
-                _ => {
+        let (texture, palette) = match run.texture {
+            None => (None, None),
+            Some(picture) => {
+                let slot = self
+                    .slot(picture.texture)
+                    .filter(|&slot| onto != Attachment::Texture(slot));
+                let table = self.palette_binding(picture.original, picture.palette);
+                let (Some(slot), Ok(table)) = (slot, table) else {
                     self.copy_without_pictures(tape, run, lens, onto, recording);
                     return None;
-                }
-            },
+                };
+                (Some(TextureUse { slot, version: 0 }), table)
+            }
         };
         let mut batch = Batch {
             kind: Kind::Instances,
             texture,
+            palette,
             scissor,
             view: lens.view(),
             first: recording.instances.len() as u32,
@@ -1001,14 +1385,17 @@ fn join(tape: &Tape, run: &Run, last: Option<&Run>, recording: &mut Recording) -
 /// Joins `batch` to the last one when a single draw call can paint both.
 fn add_batch(batches: &mut Vec<Batch>, batch: Batch) {
     if let Some(last) = batches.last_mut() {
-        let fits =
-            batch.texture.is_none() || last.texture.is_none() || last.texture == batch.texture;
-        if last.kind == batch.kind
+        let fits = batch.texture.is_none()
+            || last.texture.is_none()
+            || (last.texture == batch.texture && last.palette == batch.palette);
+        if last.count != 0
+            && last.kind == batch.kind
             && fits
             && last.scissor == batch.scissor
             && last.view == batch.view
         {
             last.texture = last.texture.or(batch.texture);
+            last.palette = last.palette.or(batch.palette);
             last.count += batch.count;
             return;
         }
@@ -1020,6 +1407,75 @@ fn add_batch(batches: &mut Vec<Batch>, batch: Batch) {
 mod tests {
     use super::*;
     use crate::Group;
+
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn camera_mapping_preserves_group_opacity_on_borders_and_fills() {
+        let mut stage = crate::testkit::Stage::new(8., 8.).unwrap();
+        let red = Color::hex(0xff0000);
+        let p = stage.graphics().create_palette(&[red]).unwrap();
+        let mut scene = Scene::new();
+        let shape = crate::Shape::rect((8., 8.), Color::WHITE).with_border(2., Color::BLACK);
+        scene.group(
+            Group {
+                opacity: 0.5,
+                ..Group::default()
+            },
+            |s| s.shape((4., 4.), shape),
+        );
+        stage.frame(0., &mut |frame| {
+            let view = frame
+                .screen
+                .camera()
+                .with_palette(crate::ScreenPalette::Nearest(p));
+            frame.graphics.window(Color::TRANSPARENT).draw(&scene, view);
+            crate::Flow::Wait
+        });
+        let image = stage.picture().unwrap();
+        assert_eq!([0, 4].map(|x| image.pixel(x, 4)), [Some(red.faded(0.5)); 2]);
+    }
+
+    #[cfg(all(feature = "testkit", target_os = "linux"))]
+    #[test]
+    fn failed_table_upload_rolls_back_the_whole_atlas() {
+        let mut graphics = Graphics::new(crate::platform::offscreen().unwrap());
+        let mut atlas = AtlasBuilder::new(Filter::Nearest);
+        let region = atlas
+            .add_indexed(1, 1, &[0], None, &[Color::WHITE])
+            .unwrap();
+        let independent = graphics.create_palette(&[Color::WHITE]).unwrap();
+        // Force the driver to reject the second table after the first is live.
+        atlas
+            .palettes
+            .push((crate::Palette(TextureId::new()), vec![]));
+        assert!(matches!(
+            graphics.load(atlas),
+            Err(GraphicsError::Driver(_))
+        ));
+        assert!(graphics.validate_palette(region, independent).is_err());
+        graphics
+            .set_palette_slot(independent, 0, Color::BLACK)
+            .unwrap();
+    }
+
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn screen_palette_recovers_after_an_oversized_window() {
+        let mut graphics = Graphics::new(Box::new(crate::gpu::blind::Blind));
+        let p = graphics.create_palette(&[Color::WHITE]).unwrap();
+        graphics
+            .set_screen_palette(Some(crate::ScreenPalette::Nearest(p)))
+            .unwrap();
+        graphics.begin_frame([u32::MAX, 1], 1.);
+        graphics.window(Color::BLACK);
+        assert!(matches!(
+            graphics.end_frame(),
+            Err(GraphicsError::Size { .. })
+        ));
+        graphics.begin_frame([4, 1], 1.);
+        graphics.window(Color::BLACK);
+        assert!(graphics.end_frame().unwrap());
+    }
 
     #[test]
     fn sorting_keeps_equal_orders_in_place_whatever_their_range() {

@@ -1,6 +1,6 @@
 //! Sprites, shader effects, and group transforms for recorded scenes.
 
-use crate::{Color, Rect, Region};
+use crate::{Color, Palette, Rect, Region};
 use glam::Vec2;
 
 /// Names an effect compiled by [`Graphics::load_effect`](crate::Graphics::load_effect).
@@ -25,6 +25,8 @@ pub struct Sprite {
     pub flip_x: bool,
     /// Mirrors top and bottom.
     pub flip_y: bool,
+    /// Override for the region's original palette. `None` draws the original colors.
+    pub palette: Option<Palette>,
     /// Fragment effect and the four values it receives as `params`.
     pub effect: Option<(Effect, [f32; 4])>,
 }
@@ -41,6 +43,7 @@ impl Sprite {
             tint: Color::WHITE,
             flip_x: false,
             flip_y: false,
+            palette: None,
             effect: None,
         }
     }
@@ -73,6 +76,19 @@ impl Sprite {
     #[inline]
     pub fn with_tint(self, tint: Color) -> Self {
         Self { tint, ..self }
+    }
+
+    /// Resolves indexed texels before filtering, effects, tint and blending. The palette
+    /// must have the region's original colors in the same order. A stale or incompatible
+    /// binding draws nothing; [`Graphics::validate_palette`](crate::Graphics::validate_palette)
+    /// checks the pair after loading.
+    #[must_use]
+    #[inline]
+    pub fn with_palette(self, palette: Palette) -> Self {
+        Self {
+            palette: Some(palette),
+            ..self
+        }
     }
 
     /// Runs `effect` on every pixel.

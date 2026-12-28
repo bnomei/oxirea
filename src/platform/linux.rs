@@ -256,6 +256,19 @@ impl Window {
             let typing = typing(&x, display, id);
             let touchscreen = touchscreen(&x, display, id);
             let refresh = refresh(display, root);
+            if config.fullscreen {
+                let fullscreen = atom(c"_NET_WM_STATE_FULLSCREEN");
+                (x.XChangeProperty)(
+                    display,
+                    id,
+                    atoms.state,
+                    xlib::XA_ATOM,
+                    32,
+                    xlib::PropModeReplace,
+                    (&fullscreen as *const xlib::Atom).cast(),
+                    1,
+                );
+            }
             (x.XMapWindow)(display, id);
             (x.XFlush)(display);
             Ok(Self {

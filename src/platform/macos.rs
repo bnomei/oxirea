@@ -64,6 +64,9 @@ pub(crate) fn run(config: Config, start: Box<Start>) -> Result<(), RunError> {
     // Let AppKit grant focus before the first callback without exposing the empty window.
     window.setAlphaValue(0.0);
     window.makeKeyAndOrderFront(None);
+    if config.fullscreen {
+        window.toggleFullScreen(None);
+    }
     // SAFETY: The view responds to `step:`.
     let link = unsafe { view.displayLinkWithTarget_selector(&view, sel!(step:)) };
     view.engine().run(link);

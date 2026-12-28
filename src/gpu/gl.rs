@@ -10,7 +10,7 @@
 use super::egl::Context;
 use super::{
     bytes_of, shader_error, Attachment, Backend, BackendError, Batch, Filter, GlyphPage, Instance,
-    Kind, Recording, TextureDesc, TextureSlot, Vertex, SHARED_SHADER,
+    Kind, Recording, TextureDesc, TextureSlot, Vertex, SAMPLING, SHARED_SHADER,
 };
 use glow::HasContext;
 
@@ -22,6 +22,7 @@ precision highp sampler2DArray;
 #define OXI_CONST const
 uniform sampler2DArray oxi_page;
 uniform sampler2D oxi_glyphs;
+uniform sampler2DArray oxi_palette;
 ";
 
 const VERTEX_OUT: &str = "
@@ -90,7 +91,7 @@ void main() {
     uint kind = oxi_paint & 15u;
     vec2 at = clamp(oxi_at, oxi_box.xy, oxi_box.zw);
     if (kind == OXI_PICTURE) {
-        oxi_result = oxi_color * textureLod(oxi_page, vec3(at, float(oxi_paint >> 8u)), 0.0);
+        oxi_result = oxi_color * oxi_sample(oxi_page, oxi_palette, at, oxi_paint);
     } else if (kind == OXI_GLYPH) {
         oxi_result = oxi_color * textureLod(oxi_glyphs, at, 0.0).r;
     } else {
@@ -106,7 +107,7 @@ vec2 size;
 vec4 picture(vec2 uv) {
     vec2 edge = 0.5 / size;
     vec2 at = oxi_box.xy + clamp(uv, edge, 1.0 - edge) * oxi_box.zw;
-    return textureLod(oxi_page, vec3(at, float(oxi_paint >> 8u)), 0.0);
+    return oxi_sample(oxi_page, oxi_palette, at, oxi_paint);
 }
 #line 1
 ";
@@ -121,6 +122,7 @@ void main() {
 
 const PAGE_UNIT: u32 = 0;
 const GLYPH_UNIT: u32 = 1;
+const PALETTE_UNIT: u32 = 2;
 
 struct Program {
     id: glow::Program,
@@ -159,7 +161,7 @@ impl Gl {
             let gl = glow::Context::from_loader_function(|name| context.function(name));
             let vertex = [PRELUDE, SHARED_SHADER, VERTEX_OUT];
             let name = "built into Oxirea";
-            let fragment = [PRELUDE, SHARED_SHADER, FRAGMENT_IN, FRAGMENT].concat();
+            let fragment = [PRELUDE, SHARED_SHADER, SAMPLING, FRAGMENT_IN, FRAGMENT].concat();
             // Instances and quads share one compiled fragment shader.
             let fragment = shader(&gl, name, glow::FRAGMENT_SHADER, &fragment)?;
             let link = |main: &str| program(&gl, name, &(vertex.concat() + main), fragment);
@@ -315,6 +317,26 @@ impl Gl {
     }
 }
 
+#[cfg(all(test, feature = "testkit"))]
+#[test]
+fn rejected_upload_does_not_claim_the_texture_slot() {
+    let mut gl = Gl::new(Context::offscreen().unwrap()).unwrap();
+    let desc = TextureDesc {
+        width: 1,
+        height: 1,
+        layers: 1,
+        filter: Filter::Nearest,
+    };
+    // Two complete rows exceed the one-row allocation. Retry with the larger size.
+    let rows = [vec![255; 8]];
+    assert!(gl.create_pictures(0, desc, 1, &rows).is_err());
+    let larger = TextureDesc { height: 2, ..desc };
+    gl.create_pictures(0, larger, 1, &rows).unwrap();
+    // A rejected update must leave the existing allocation usable.
+    assert!(gl.create_pictures(0, larger, 1, &[vec![0; 12]]).is_err());
+    gl.create_pictures(0, larger, 1, &rows).unwrap();
+}
+
 impl Backend for Gl {
     fn max_texture_size(&self) -> u32 {
         self.longest
@@ -327,7 +349,17 @@ impl Backend for Gl {
         stride: u32,
         pages: &[Vec<u8>],
     ) -> Result<(), BackendError> {
-        let id = self.allocate(desc)?;
+        let existing = self.textures.get(slot as usize).and_then(Option::as_ref);
+        let id = if let Some(texture) = existing {
+            // A dynamic picture keeps its original dimensions, sampler and storage.
+            unsafe {
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D_ARRAY, Some(texture.id))
+            };
+            texture.id
+        } else {
+            self.allocate(desc)?
+        };
         let row = stride as usize * 4;
         unsafe {
             let gl = &self.gl;
@@ -349,6 +381,15 @@ impl Backend for Gl {
             }
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
         }
+        if let Err(error) = self.check("uploading pictures") {
+            if existing.is_none() {
+                unsafe { self.gl.delete_texture(id) };
+            }
+            return Err(error);
+        }
+        if existing.is_some() {
+            return Ok(());
+        }
         self.put(
             slot,
             Texture {
@@ -357,7 +398,7 @@ impl Backend for Gl {
                 framebuffer: None,
             },
         );
-        self.check("uploading pictures")
+        Ok(())
     }
 
     fn create_target(&mut self, slot: TextureSlot, desc: TextureDesc) -> Result<(), BackendError> {
@@ -399,7 +440,15 @@ impl Backend for Gl {
             "#define OXI_CONST const\n#define OXI_EFFECT",
         );
         let vertex = [&define, SHARED_SHADER, VERTEX_OUT, INSTANCE_VERTEX].concat();
-        let fragment = [&define, FRAGMENT_IN, EFFECT_BEFORE, source, EFFECT_AFTER].concat();
+        let fragment = [
+            &define,
+            SAMPLING,
+            FRAGMENT_IN,
+            EFFECT_BEFORE,
+            source,
+            EFFECT_AFTER,
+        ]
+        .concat();
         let program = unsafe {
             let fragment = shader(&self.gl, name, glow::FRAGMENT_SHADER, &fragment)?;
             let program = program(&self.gl, name, &vertex, fragment);
@@ -487,9 +536,12 @@ impl Backend for Gl {
             }
             gl.active_texture(glow::TEXTURE0 + GLYPH_UNIT);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.glyphs));
+            gl.active_texture(glow::TEXTURE0 + PALETTE_UNIT);
+            gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(self.nothing));
             gl.active_texture(glow::TEXTURE0 + PAGE_UNIT);
         }
         let (params, vertices) = (parts[0].len(), parts[0].len() + parts[1].len());
+        let mut palette = None;
         for batch in &recording.batches {
             let page = batch
                 .texture
@@ -502,6 +554,15 @@ impl Backend for Gl {
                 height as i32 - y - h
             };
             unsafe {
+                if palette != batch.palette {
+                    palette = batch.palette;
+                    let table = palette
+                        .and_then(|used| self.textures[used.slot as usize].as_ref())
+                        .map_or(self.nothing, |texture| texture.id);
+                    self.gl.active_texture(glow::TEXTURE0 + PALETTE_UNIT);
+                    self.gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(table));
+                    self.gl.active_texture(glow::TEXTURE0 + PAGE_UNIT);
+                }
                 self.gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(page));
                 self.gl.scissor(x, y, w, h);
             }
@@ -615,6 +676,7 @@ unsafe fn program(
         };
         sampler("oxi_page", PAGE_UNIT);
         sampler("oxi_glyphs", GLYPH_UNIT);
+        sampler("oxi_palette", PALETTE_UNIT);
         Ok(Program {
             id,
             view: gl.get_uniform_location(id, "oxi_view"),

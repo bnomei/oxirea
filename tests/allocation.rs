@@ -45,6 +45,10 @@ fn a_warm_frame_allocates_nothing() {
         .create_target(64, 64, Filter::Linear)
         .unwrap();
     let glow = stage.graphics().load_effect("glow", "").unwrap();
+    let palette = stage
+        .graphics()
+        .create_palette(&[Color::BLACK, Color::WHITE])
+        .unwrap();
     let (mut scene, mut still, mut touch) = (Scene::default(), Scene::new(), Touch::default());
     still.sprite((32.0, 32.0), Sprite::new(art));
     let mut turn = 0;
@@ -53,6 +57,9 @@ fn a_warm_frame_allocates_nothing() {
         touch.update(frame.input, frame.time);
         touch.consume();
         scene.clear();
+        for x in 0..128 {
+            scene.sprite((x as f32, 0.), Sprite::new(art));
+        }
         for i in 0..200u16 {
             let at = vec2(f32::from(i * 3 + turn % 5), f32::from(i));
             scene.sprite(at, Sprite::new(art).with_angle(f32::from(turn)));
@@ -72,7 +79,11 @@ fn a_warm_frame_allocates_nothing() {
         let mut target = frame.graphics.target(backdrop, Color::BLACK);
         target.draw(&still, Camera::new(area, area));
         let camera = frame.screen.camera();
-        touch.draw(&mut frame.graphics.window(Color::BLACK), &scene, camera);
+        let mut window = frame.graphics.window(Color::BLACK);
+        touch.draw(&mut window, &scene, camera);
+        let mapped = camera.with_palette(ScreenPalette::NearestOklab(palette));
+        window.draw(&still, mapped.with_effect(glow, [f32::from(turn); 4]));
+        window.draw(&scene, mapped);
         Flow::Continue
     };
     for _ in 0..4 {

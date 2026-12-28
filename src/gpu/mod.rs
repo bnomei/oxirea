@@ -19,6 +19,7 @@ use crate::scene::Edition;
 
 /// Shader functions written in the common subset of GLSL and Metal.
 pub(crate) const SHARED_SHADER: &str = include_str!("shared.glsl");
+pub(crate) const SAMPLING: &str = include_str!("palette.glsl");
 
 /// One sprite, glyph or shape. The vertex shader turns it into four corners.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -67,6 +68,9 @@ pub(crate) mod paint {
     pub(crate) const ARC: u32 = 8;
     /// Hard outer edges, so rectangles that touch show no seam.
     pub(crate) const CRISP: u32 = 1 << 4;
+    /// Resolve marked texels from a color table, optionally before interpolation.
+    pub(crate) const INDEXED: u32 = 1 << 5;
+    pub(crate) const LINEAR: u32 = 1 << 6;
     /// Shift for the page of a picture or the sides of a polygon.
     pub(crate) const EXTRA: u32 = 8;
 }
@@ -125,6 +129,8 @@ pub(crate) struct Batch {
     pub kind: Kind,
     /// `None` when nothing in the batch shows a picture.
     pub texture: Option<TextureUse>,
+    /// Changes independently of the artwork.
+    pub palette: Option<TextureUse>,
     /// Pixels `[x, y, width, height]`, never empty.
     pub scissor: [u32; 4],
     /// Scale and offset from scene units to pixels.
@@ -153,7 +159,8 @@ pub(crate) struct Source {
 /// Buffer lengths after one scene, used to truncate a recording at a scene boundary.
 #[derive(Copy, Clone, Debug)]
 struct Draw {
-    source: Source,
+    /// A composite has no scene edition. Its shader parameters can change independently.
+    source: Option<Source>,
     instances: usize,
     vertices: usize,
     params: usize,
@@ -189,14 +196,16 @@ impl Recording {
     /// Advances past the next cached draw only if its source matches.
     pub(crate) fn keep(&mut self, source: &Source) -> bool {
         let next = self.draws.get(self.kept);
-        let same = next.is_some_and(|draw| draw.source == *source);
+        let same = next.is_some_and(|draw| draw.source.as_ref() == Some(source));
         self.kept += usize::from(same);
         same
     }
 
     /// Checks for this scene edition regardless of camera.
     pub(crate) fn has(&self, scene: Edition) -> bool {
-        self.draws.iter().any(|draw| draw.source.scene == scene)
+        self.draws
+            .iter()
+            .any(|draw| draw.source.is_some_and(|s| s.scene == scene))
     }
 
     /// Discards unconfirmed draws and restores the last retained batch to its original length.
@@ -212,8 +221,9 @@ impl Recording {
         }
     }
 
-    /// Saves the scene boundary after appending a draw for `source`.
-    pub(crate) fn sign(&mut self, source: Source) {
+    /// Saves a draw boundary. A composite has no scene key, so reuse of the
+    /// unchanged prefix must stop there even if both recordings contain one.
+    pub(crate) fn sign(&mut self, source: Option<Source>) {
         self.draws.push(Draw {
             source,
             instances: self.instances.len(),
@@ -226,11 +236,12 @@ impl Recording {
     }
 
     /// Checks whether repainting can be skipped. Matching sources imply identical draw data,
-    /// but batches still need comparison because render targets can change independently.
+    /// but batches still need comparison because textures and palettes change independently.
     /// The remaining draw data must match byte for byte, including NaN bit patterns.
     pub(crate) fn matches(&self, other: &Self) -> bool {
         let both = self.draws.iter().zip(&other.draws);
-        let alike = both.take_while(|(draw, other)| draw.source == other.source);
+        let alike =
+            both.take_while(|(draw, other)| draw.source.is_some() && draw.source == other.source);
         let (instances, vertices, params) = alike.last().map_or((0, 0, 0), |(draw, _)| {
             (draw.instances, draw.vertices, draw.params)
         });
@@ -302,8 +313,10 @@ pub(crate) trait Backend {
     /// Longest texture edge in pixels.
     fn max_texture_size(&self) -> u32;
 
-    /// Creates a picture in an unused slot from premultiplied pages. Each page has rows of
-    /// `stride` pixels and may be shorter than the texture; the rest stays transparent.
+    /// Uploads RGBA8 pages (premultiplied colors, indexed texels or palette data).
+    /// Rows have `stride` pixels. Short pages in a new slot leave the tail transparent.
+    /// An occupied slot accepts one full page of the original size, replacing its
+    /// pixels in submission order without replacing its storage.
     fn create_pictures(
         &mut self,
         slot: TextureSlot,

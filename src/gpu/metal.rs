@@ -9,7 +9,7 @@
 
 use super::{
     bytes_of, shader_error, Attachment, Backend, BackendError, Batch, Filter, GlyphPage, Instance,
-    Kind, Recording, TextureDesc, TextureSlot, Vertex, SHARED_SHADER,
+    Kind, Recording, TextureDesc, TextureSlot, Vertex, SAMPLING, SHARED_SHADER,
 };
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
@@ -114,12 +114,13 @@ const FRAGMENT: &str = "
 fragment float4 oxi_fragment(OxiPixel in [[stage_in]],
                              texture2d_array<float> page [[texture(0)]],
                              texture2d_array<float> glyphs [[texture(1)]],
+                             texture2d_array<float> palette [[texture(2)]],
                              sampler sampling [[sampler(0)]]) {
     constexpr sampler smooth(filter::linear, address::clamp_to_edge);
     uint kind = in.paint & 15u;
     if (kind == OXI_PICTURE) {
         float2 at = clamp(in.at, in.box.xy, in.box.zw);
-        return in.color * page.sample(sampling, at, in.paint >> 8u, level(0.0));
+        return in.color * oxi_sample(page, palette, sampling, at, in.paint);
     }
     if (kind == OXI_GLYPH) {
         float2 at = clamp(in.at, in.box.xy, in.box.zw);
@@ -134,15 +135,16 @@ fragment float4 oxi_fragment(OxiPixel in [[stage_in]],
 const EFFECT_BEFORE: &str = "
 struct OxiEffect {
     thread const texture2d_array<float> &oxi_page;
+    thread const texture2d_array<float> &oxi_palette;
     sampler oxi_sampling;
     float4 oxi_box;
-    uint oxi_layer;
+    uint oxi_paint;
     vec4 params;
     vec2 size;
     vec4 picture(vec2 uv) {
         vec2 edge = 0.5 / size;
         vec2 at = oxi_box.xy + clamp(uv, edge, 1.0 - edge) * oxi_box.zw;
-        return oxi_page.sample(oxi_sampling, at, oxi_layer, level(0.0));
+        return oxi_sample(oxi_page, oxi_palette, oxi_sampling, at, oxi_paint);
     }
 #line 1
 ";
@@ -151,9 +153,10 @@ const EFFECT_AFTER: &str = "
 };
 fragment float4 oxi_fragment(OxiPixel in [[stage_in]],
                              texture2d_array<float> page [[texture(0)]],
+                             texture2d_array<float> palette [[texture(2)]],
                              sampler sampling [[sampler(0)]]) {
     float2 size = floor(in.box.zw * float2(page.get_width(), page.get_height()) + 0.5);
-    OxiEffect run{page, sampling, in.box, in.paint >> 8u, in.edge, size};
+    OxiEffect run{page, palette, sampling, in.box, in.paint, in.edge, size};
     return run.effect(in.at) * in.color;
 }
 ";
@@ -161,6 +164,8 @@ fragment float4 oxi_fragment(OxiPixel in [[stage_in]],
 struct Slot {
     texture: Texture,
     desc: TextureDesc,
+    /// Writable pictures reuse this staging memory once the previous blit completes.
+    upload: Option<(Object<dyn MTLBuffer>, Commands)>,
 }
 
 /// Memory for one submission's instances and vertices, reused once the GPU is done with it.
@@ -227,7 +232,7 @@ impl Metal {
                 let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
                 layer.setColorspace(srgb.as_deref());
             }
-            let source = [PRELUDE, SHARED_SHADER, PIXEL, VERTEX, FRAGMENT].concat();
+            let source = [PRELUDE, SHARED_SHADER, SAMPLING, PIXEL, VERTEX, FRAGMENT].concat();
             let library = library(&device, &source).map_err(BackendError)?;
             let instances = pipeline(&device, &library, "oxi_vertex_instance", &library)?;
             let quads = pipeline(&device, &library, "oxi_vertex_quad", &library)?;
@@ -267,7 +272,11 @@ impl Metal {
         if self.textures.len() <= slot {
             self.textures.resize_with(slot + 1, || None);
         }
-        self.textures[slot] = Some(Slot { texture, desc });
+        self.textures[slot] = Some(Slot {
+            texture,
+            desc,
+            upload: None,
+        });
     }
 
     fn commands(&self) -> Result<Commands, BackendError> {
@@ -283,31 +292,28 @@ impl Metal {
             .ok_or_else(|| lacking("memory left"))
     }
 
-    /// Queues a page upload after prior submissions. Missing rows remain transparent because
-    /// the staging buffer starts zeroed.
+    /// Queues a page upload after prior submissions from a populated staging buffer.
     fn upload(
         &self,
         onto: &ProtocolObject<dyn MTLTexture>,
         page: usize,
         height: usize,
         stride: usize,
-        texels: &[u8],
-    ) -> Result<(), BackendError> {
-        let buffer = self.buffer(stride * height)?;
-        copy(texels, &buffer, 0);
+        buffer: &ProtocolObject<dyn MTLBuffer>,
+    ) -> Result<Commands, BackendError> {
         let commands = self.commands()?;
         let blit = commands
             .blitCommandEncoder()
             .ok_or_else(|| lacking("encoder"))?;
         unsafe {
             blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                &buffer, 0, stride, stride * height, size(onto.width(), height),
+                buffer, 0, stride, stride * height, size(onto.width(), height),
                 onto, page, 0, origin(0, 0),
             );
         }
         blit.endEncoding();
         commands.commit();
-        Ok(())
+        Ok(commands)
     }
 
     /// Appends recording data to the submission buffer and returns each part's byte offset.
@@ -402,6 +408,13 @@ impl Metal {
                 encoder.setFragmentTexture_atIndex(Some(page), 0);
                 encoder.setFragmentSamplerState_atIndex(Some(sampler), 0);
             }
+            if last.is_none_or(|last| last.palette != batch.palette) {
+                let palette = batch
+                    .palette
+                    .and_then(|used| self.textures[used.slot as usize].as_ref())
+                    .map_or(&self.nothing, |slot| &slot.texture);
+                encoder.setFragmentTexture_atIndex(Some(palette), 2);
+            }
             if let Kind::Effect(_) = batch.kind {
                 let start = params + batch.params as usize * size_of::<[f32; 4]>();
                 encoder.setVertexBuffer_offset_atIndex(buffer, start, 2);
@@ -486,12 +499,32 @@ impl Backend for Metal {
         pages: &[Vec<u8>],
     ) -> Result<(), BackendError> {
         autoreleasepool(|_| {
-            let texture = texture(&self.device, desc, MTLTextureUsage::ShaderRead)?;
             let (height, stride) = (desc.height as usize, stride as usize * 4);
+            if let Some(existing) = self
+                .textures
+                .get_mut(slot as usize)
+                .and_then(Option::as_mut)
+            {
+                let texture = existing.texture.clone();
+                let buffer = match existing.upload.take() {
+                    Some((buffer, previous)) => {
+                        previous.waitUntilCompleted();
+                        buffer
+                    }
+                    None => self.buffer(stride * height)?,
+                };
+                copy(&pages[0], &buffer, 0);
+                let commands = self.upload(&texture, 0, height, stride, &buffer)?;
+                self.textures[slot as usize].as_mut().unwrap().upload = Some((buffer, commands));
+                return Ok(());
+            }
+            let texture = texture(&self.device, desc, MTLTextureUsage::ShaderRead)?;
             for page in 0..desc.layers as usize {
                 let texels = pages.get(page).map_or(&[][..], Vec::as_slice);
                 let texels = &texels[..texels.len().min(stride * height)];
-                self.upload(&texture, page, height, stride, texels)?;
+                let buffer = self.buffer(stride * height)?;
+                copy(texels, &buffer, 0);
+                self.upload(&texture, page, height, stride, &buffer)?;
             }
             self.put(slot, texture, desc);
             Ok(())
@@ -517,7 +550,14 @@ impl Backend for Metal {
 
     fn create_effect(&mut self, name: &str, source: &str) -> Result<(), BackendError> {
         autoreleasepool(|_| {
-            let parts = [PRELUDE, PIXEL, EFFECT_BEFORE, source, EFFECT_AFTER];
+            let parts = [
+                PRELUDE,
+                SAMPLING,
+                PIXEL,
+                EFFECT_BEFORE,
+                source,
+                EFFECT_AFTER,
+            ];
             let effect =
                 library(&self.device, &parts.concat()).map_err(|log| shader_error(name, &log))?;
             let pipeline = pipeline(&self.device, &self.library, "oxi_vertex_effect", &effect)?;

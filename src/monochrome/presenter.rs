@@ -1,0 +1,370 @@
+//! Presents a packed one-bit display without changing its pixels or rebuilding its scene.
+
+use crate::graphics::DynamicTexture;
+use crate::{
+    vec2, Camera, Canvas, Color, Filter, Frame, Graphics, GraphicsError, Palette, Rect, Scene,
+    Sprite,
+};
+
+/// Nearest-neighbor mapping from game pixels to the physical output area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PixelFit {
+    /// Match the output width proportionally; center vertically, trimming overflow.
+    #[default]
+    Width,
+    /// Center at one physical pixel per game pixel; clip anything outside the area.
+    Native,
+    /// Largest whole multiple that fits; shrink proportionally below 1×.
+    Integer,
+    /// Fit the whole frame proportionally, allowing fractional magnification.
+    Contain,
+    /// Fill proportionally and crop the excess equally from opposing edges.
+    Cover,
+    /// Fill both axes independently, allowing aspect distortion.
+    Stretch,
+}
+
+/// Startup configuration shared by the drawing surface and its presenter.
+#[derive(Clone, Copy, Debug)]
+pub struct DisplayConfig {
+    /// `None` follows the output dimensions in window points. `Some` locks game resolution.
+    pub size: Option<[u32; 2]>,
+    /// Mapping applied only to a fixed-resolution surface.
+    pub fit: PixelFit,
+    /// Draw under system insets instead of using the safe area.
+    pub edge_to_edge: bool,
+}
+
+impl Default for DisplayConfig {
+    fn default() -> Self {
+        Self {
+            size: None,
+            fit: PixelFit::default(),
+            edge_to_edge: true,
+        }
+    }
+}
+
+impl DisplayConfig {
+    /// Prepares a display. Allocation waits until the window has a frame to draw.
+    pub fn create(self) -> Monochrome {
+        Monochrome {
+            config: self,
+            palette: None,
+            surfaces: None,
+        }
+    }
+}
+
+/// A retained one-bit display. By default one bitmap cell covers one window point.
+#[derive(Default)]
+pub struct Monochrome {
+    config: DisplayConfig,
+    /// Optional two-slot color table for black and white, applied only at presentation.
+    pub palette: Option<Palette>,
+    surfaces: Option<(super::Display, FramePresenter)>,
+}
+
+impl Monochrome {
+    /// Draws at the current logical size, then presents the result. When dimensions
+    /// change the screen starts black; offscreen contexts and drawing state survive.
+    /// Zero-area windows skip drawing. Fractional points round up to a whole cell.
+    /// Draw overlays on the returned canvas to keep them outside the display palette.
+    ///
+    /// # Errors
+    /// Returns an error for unsupported dimensions, an invalid two-slot palette,
+    /// or a failed texture allocation or upload.
+    pub fn draw<'a>(
+        &mut self,
+        frame: &'a mut Frame<'_>,
+        draw: impl FnOnce(&mut super::Display),
+    ) -> Result<Canvas<'a>, GraphicsError> {
+        let area = if self.config.edge_to_edge {
+            frame.screen.bounds()
+        } else {
+            frame.screen.safe_area
+        };
+        if area.size().min_element() <= 0. {
+            return Ok(frame.graphics.window(Color::BLACK));
+        }
+        let size = self
+            .config
+            .size
+            .unwrap_or_else(|| area.size().ceil().to_array().map(|n| n as u32));
+        if self.surfaces.as_ref().is_none_or(|(_, p)| p.size != size) {
+            let fit = if self.config.size.is_some() {
+                self.config.fit
+            } else {
+                PixelFit::Stretch
+            };
+            let next = FramePresenter::new(frame.graphics, size, fit)?;
+            let mut screen = super::Bitmap::new(size[0], size[1], super::LcdColor::Black);
+            if let Some((display, presenter)) = &mut self.surfaces {
+                std::mem::swap(&mut display.screen.state, &mut screen.state);
+                display.screen = screen;
+                std::mem::replace(presenter, next).destroy(frame.graphics);
+            } else {
+                self.surfaces = Some((
+                    super::Display {
+                        screen,
+                        stack: Vec::new(),
+                        mode: super::DrawMode::Copy,
+                    },
+                    next,
+                ));
+            }
+        }
+        let (display, presenter) = self.surfaces.as_mut().unwrap();
+        presenter.palette = self.palette;
+        draw(display);
+        presenter.present_in(frame, display.frame().data(), area)
+    }
+
+    /// Releases the retained texture when removing a display before shutdown.
+    pub fn destroy(self, graphics: &mut Graphics) {
+        if let Some((_, presenter)) = self.surfaces {
+            presenter.destroy(graphics);
+        }
+    }
+}
+
+/// Sampling settings for the presented image only. The default is an exact copy.
+/// In order: mosaic the source, flip across its full width/height, zoom from the
+/// top left, then translate and crop to the logical frame. Inversion affects only valid
+/// source samples: uncovered pixels and the outer letterbox are always black.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentationTransform {
+    /// Exchange white and black source pixels.
+    pub inverted: bool,
+    /// Mirror left to right.
+    pub flip_x: bool,
+    /// Mirror top to bottom.
+    pub flip_y: bool,
+    /// Integer magnification on both axes; zero is treated as one.
+    pub zoom: u16,
+    /// Translation in display pixels, positive right and down (before fitting to the window).
+    pub offset: (i32, i32),
+    /// Width and height of source blocks sampled at their top-left pixel, anchored
+    /// at source (0, 0). A component of zero or one leaves that axis unpixelated.
+    pub mosaic: (u16, u16),
+}
+
+impl Default for PresentationTransform {
+    fn default() -> Self {
+        Self {
+            inverted: false,
+            flip_x: false,
+            flip_y: false,
+            zoom: 1,
+            offset: (0, 0),
+            mosaic: (1, 1),
+        }
+    }
+}
+
+fn source_coordinate(
+    dest: usize,
+    size: usize,
+    offset: i32,
+    zoom: u16,
+    flip: bool,
+    block: u16,
+) -> Option<usize> {
+    let relative = usize::try_from(dest as i64 - i64::from(offset)).ok()?;
+    let index = relative / usize::from(zoom.max(1));
+    if index >= size {
+        return None;
+    }
+    let index = if flip { size - 1 - index } else { index };
+    Some(index - index % usize::from(block.max(1)))
+}
+
+/// Presents a fixed-size packed frame as one nearest-filtered sprite.
+///
+/// Keep the presenter across frames. A change to visible bits, the sampling
+/// transform or the pixel encoding triggers a new upload. Resizing the window
+/// or editing the bound palette leaves the frame texture intact.
+pub struct FramePresenter {
+    size: [u32; 2],
+    fit: PixelFit,
+    /// Editable sampling settings, applied on the next successful presentation.
+    pub transform: PresentationTransform,
+    previous_transform: PresentationTransform,
+    /// Optional two-slot color table for zero and one bits, respectively. Borders stay black.
+    pub palette: Option<Palette>,
+    bound: Option<Palette>,
+    texture: DynamicTexture,
+    scene: Scene,
+    /// The last successfully uploaded visible bits, excluding row padding.
+    previous: Vec<u8>,
+}
+
+impl FramePresenter {
+    /// Allocates the display texture once, during startup.
+    ///
+    /// # Errors
+    /// Returns an error if the GPU cannot allocate the texture.
+    pub fn new(
+        graphics: &mut Graphics,
+        size: [u32; 2],
+        fit: PixelFit,
+    ) -> Result<Self, GraphicsError> {
+        let [width, height] = size;
+        let texture = graphics.create_dynamic_texture(width, height, Filter::Nearest)?;
+        Ok(Self {
+            size,
+            fit,
+            transform: PresentationTransform::default(),
+            previous_transform: PresentationTransform::default(),
+            palette: None,
+            bound: None,
+            texture,
+            scene: Scene::new(),
+            previous: Vec::with_capacity(width.div_ceil(8) as usize * height as usize),
+        })
+    }
+
+    /// Clears to black and fits to the window bounds.
+    /// Supply `height` rows of `width.div_ceil(32) * 4` bytes, MSB-first with one for
+    /// white. Unused bits and padding bytes never affect the image.
+    /// Draw overlays onto the returned canvas; starting another window discards this display.
+    ///
+    /// # Errors
+    /// Returns an error for an incorrectly sized buffer, invalid palette or a failed upload.
+    pub fn present<'a>(
+        &mut self,
+        frame: &'a mut Frame<'_>,
+        bits: &[u8],
+    ) -> Result<Canvas<'a>, GraphicsError> {
+        self.present_in(frame, bits, frame.screen.bounds())
+    }
+
+    /// Applies the configured fit inside `area` in window points. Nothing spills outside it.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::present`].
+    pub fn present_in<'a>(
+        &mut self,
+        frame: &'a mut Frame<'_>,
+        bits: &[u8],
+        area: Rect,
+    ) -> Result<Canvas<'a>, GraphicsError> {
+        let [width, height] = self.size.map(|n| n as usize);
+        let stride = width.div_ceil(32) * 4;
+        let visible = width.div_ceil(8);
+        if bits.len() != stride * height {
+            return Err(GraphicsError::PixelLength {
+                expected: stride * height,
+                actual: bits.len(),
+            });
+        }
+        if let Some(palette) = self.palette {
+            frame.graphics.check_display_palette(palette)?;
+        }
+        if self.scene.is_empty() || self.bound != self.palette {
+            let mut region = self.texture.region();
+            region.original = self.palette.map(|id| (id, Filter::Nearest));
+            self.scene.clear();
+            self.scene.sprite(region.size() * 0.5, Sprite::new(region));
+            if self.bound.is_some() != self.palette.is_some() {
+                self.previous.clear(); // Switching between RGBA and indexed storage.
+            }
+            self.bound = self.palette;
+        }
+        let colors = if self.palette.is_some() {
+            [[0, 255, 255, 0], [1, 255, 255, 0]]
+        } else {
+            [Color::BLACK.bytes(), Color::WHITE.bytes()]
+        };
+        let rows = bits.chunks_exact(stride).map(|row| &row[..visible]);
+        let last_mask = 0xffu8 << ((8 - width % 8) % 8);
+        let t = self.transform;
+        if t != self.previous_transform
+            || self.previous.is_empty()
+            || rows
+                .clone()
+                .zip(self.previous.chunks_exact(visible))
+                .any(|(a, b)| {
+                    a[..visible - 1] != b[..visible - 1]
+                        || (a[visible - 1] ^ b[visible - 1]) & last_mask != 0
+                })
+        {
+            frame
+                .graphics
+                .write_dynamic_texture(&mut self.texture, |rgba| {
+                    if t != PresentationTransform::default() {
+                        let xs: Vec<_> = (0..width)
+                            .map(|x| {
+                                source_coordinate(
+                                    x, width, t.offset.0, t.zoom, t.flip_x, t.mosaic.0,
+                                )
+                            })
+                            .collect();
+                        for (y, out) in rgba.chunks_exact_mut(width * 4).enumerate() {
+                            let row = source_coordinate(
+                                y, height, t.offset.1, t.zoom, t.flip_y, t.mosaic.1,
+                            )
+                            .map(|y| &bits[y * stride..][..visible]);
+                            for (&x, pixel) in xs.iter().zip(out.chunks_exact_mut(4)) {
+                                let color = row.zip(x).map_or(Color::BLACK.bytes(), |(row, x)| {
+                                    let white = (row[x / 8] & (0x80 >> (x % 8)) != 0) ^ t.inverted;
+                                    colors[usize::from(white)]
+                                });
+                                pixel.copy_from_slice(&color);
+                            }
+                        }
+                        return;
+                    }
+                    for (row, out) in rows.clone().zip(rgba.chunks_exact_mut(width * 4)) {
+                        for (&bits, eight) in row.iter().zip(out.chunks_mut(32)) {
+                            for (i, pixel) in eight.chunks_exact_mut(4).enumerate() {
+                                pixel.copy_from_slice(&colors[usize::from((bits >> (7 - i)) & 1)]);
+                            }
+                        }
+                    }
+                })?;
+            self.previous_transform = t;
+            self.previous.clear();
+            for row in rows {
+                self.previous.extend_from_slice(row);
+            }
+        }
+        let mut canvas = frame.graphics.window(Color::BLACK);
+        if let Some(area) = area.intersection(&frame.screen.bounds()) {
+            let scale = frame.screen.scale;
+            let start = (area.origin() * scale).ceil();
+            let available = (vec2(area.right(), area.bottom()) * scale).floor() - start;
+            if available.min_element() > 0.0 {
+                let size = vec2(width as f32, height as f32);
+                let ratios = available / size;
+                let fit = ratios.min_element();
+                let factor = match self.fit {
+                    PixelFit::Width => crate::Vec2::splat(ratios.x),
+                    PixelFit::Native => crate::Vec2::ONE,
+                    PixelFit::Integer => {
+                        crate::Vec2::splat(if fit >= 1. { fit.floor() } else { fit })
+                    }
+                    PixelFit::Contain => crate::Vec2::splat(fit),
+                    PixelFit::Cover => crate::Vec2::splat(ratios.max_element()),
+                    PixelFit::Stretch => ratios,
+                };
+                let mut extent = size * factor;
+                if self.fit == PixelFit::Width {
+                    extent.x = available.x;
+                }
+                let offset = ((available - extent) * 0.5).floor();
+                let low = offset.max(crate::Vec2::ZERO);
+                let high = (offset + extent).min(available);
+                let world = Rect::from_origin_size((low - offset) / factor, (high - low) / factor);
+                let viewport = Rect::from_origin_size((start + low) / scale, (high - low) / scale);
+                canvas.draw(&self.scene, Camera::new(world, viewport));
+            }
+        }
+        Ok(canvas)
+    }
+
+    /// Releases the display texture when removing a presenter before shutdown.
+    pub fn destroy(self, graphics: &mut Graphics) {
+        graphics.destroy_dynamic_texture(self.texture);
+    }
+}

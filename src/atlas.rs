@@ -1,9 +1,11 @@
 //! Packs images onto shared pages and names the rectangles they end up in.
 //!
-//! All pages of one atlas share a texture, so sprites from any of them join one draw call.
+//! All pages of one atlas share a texture. Sprites from different pages can share a draw
+//! call when they also use the same palette, effect and clip.
 
 use crate::gpu::Filter;
-use crate::Image;
+use crate::graphics::palette::check_colors;
+use crate::{Color, Image, Palette};
 use glam::Vec2;
 use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -30,13 +32,16 @@ impl TextureId {
     }
 }
 
-/// A rectangular region of an atlas page or render target. Copying it does not copy pixels.
+/// A rectangular view of a texture. Copying it neither copies pixels nor keeps them alive.
 ///
-/// Regions come from [`AtlasBuilder::add`] and [`Target::region`](crate::Target::region).
-/// Drawing one after its atlas or target is gone draws nothing.
+/// Regions come from [`AtlasBuilder`], [`Target::region`](crate::Target::region) or
+/// [`DynamicTexture::region`](crate::DynamicTexture::region). After the texture is freed,
+/// drawing the region has no effect.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Region {
     pub(crate) texture: TextureId,
+    /// Atlas-owned original table. Parts and cells inherit it.
+    pub(crate) original: Option<(Palette, Filter)>,
     pub(crate) page: u16,
     /// Texels `[left, top, width, height]`.
     pub(crate) area: [u16; 4],
@@ -123,11 +128,12 @@ pub struct AtlasBuilder {
     pub(crate) id: TextureId,
     pub(crate) filter: Filter,
     pub(crate) pages: Vec<Page>,
+    pub(crate) palettes: Vec<(Palette, Vec<Color>)>,
     /// Pixels per row of every page.
     pub(crate) stride: u32,
 }
 
-/// An image that no page can hold.
+/// A picture that cannot be packed or indexed on an atlas page.
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AtlasError {
@@ -140,6 +146,8 @@ pub enum AtlasError {
     },
     /// The atlas would need more than 256 pages. Split it by level or screen.
     Full,
+    /// Invalid original colors, dimensions, indices or coverage.
+    Palette(&'static str),
 }
 
 impl AtlasBuilder {
@@ -149,6 +157,7 @@ impl AtlasBuilder {
             id: TextureId::new(),
             filter,
             pages: Vec::new(),
+            palettes: Vec::new(),
             stride: PAGE,
         }
     }
@@ -161,7 +170,109 @@ impl AtlasBuilder {
     /// Returns an error when the image is too large or the atlas has too many pages. The atlas
     /// is unchanged and can still be loaded.
     pub fn add(&mut self, image: &Image) -> Result<Region, AtlasError> {
-        let (width, height) = (image.width(), image.height());
+        let region = self.reserve(image.width(), image.height())?;
+        for (from, to) in image
+            .pixels()
+            .chunks_exact(image.width() as usize * 4)
+            .zip(self.rows(region))
+        {
+            premultiply(from, to);
+        }
+        Ok(region)
+    }
+
+    /// Indexes exact RGB matches before premultiplication. Unlisted pixels keep their color.
+    /// Use the same ordered colors with [`Graphics::create_palette`](crate::Graphics::create_palette).
+    /// A sprite without an override draws the original image.
+    ///
+    /// # Errors
+    /// As for [`Self::add`], or if `originals` is not 1–256 distinct opaque colors.
+    pub fn add_paletted(
+        &mut self,
+        image: &Image,
+        originals: &[Color],
+    ) -> Result<Region, AtlasError> {
+        check_colors(originals, true).map_err(AtlasError::Palette)?;
+        // At most 256 keys. Hash the RGB bytes into 2048 buckets and chain colliding
+        // slots. Always check the full key, including for pixels outside the palette.
+        let bucket = |c: Color| {
+            let rgb = u32::from_be_bytes([0, c.r, c.g, c.b]);
+            (rgb.wrapping_mul(0x9e37_79b9) >> 21) as usize
+        };
+        let mut heads = [None; 2048];
+        let mut next = [None; 256];
+        for (i, &key) in originals.iter().enumerate() {
+            next[i] = heads[bucket(key)].replace(i as u8);
+        }
+        let mut region = self.add(image)?;
+        region.original = Some((self.original(originals), self.filter));
+        for (from, to) in image
+            .pixels()
+            .chunks_exact(image.width() as usize * 4)
+            .zip(self.rows(region))
+        {
+            for (rgba, pixel) in from.chunks_exact(4).zip(to.chunks_exact_mut(4)) {
+                let key = Color::rgb(rgba[0], rgba[1], rgba[2]);
+                let mut current = heads[bucket(key)];
+                while let Some(slot) = current {
+                    if originals[slot as usize] == key {
+                        // Blue with zero alpha cannot be a premultiplied color. Keep all 256 slots.
+                        pixel.copy_from_slice(&[slot, rgba[3], 255, 0]);
+                        break;
+                    }
+                    current = next[slot as usize];
+                }
+            }
+        }
+        Ok(region)
+    }
+
+    /// Imports top-first slot numbers and optional 8-bit alpha, one byte of each per pixel.
+    /// Slots may start with identical colors. Edit those by slot, not by RGB key.
+    ///
+    /// # Errors
+    /// As for [`Self::add`], or if the dimensions, lengths, indices or colors are invalid.
+    pub fn add_indexed(
+        &mut self,
+        width: u32,
+        height: u32,
+        indices: &[u8],
+        coverage: Option<&[u8]>,
+        originals: &[Color],
+    ) -> Result<Region, AtlasError> {
+        check_colors(originals, false).map_err(AtlasError::Palette)?;
+        if width == 0
+            || height == 0
+            || u64::from(width) * u64::from(height) != indices.len() as u64
+            || coverage.is_some_and(|a| a.len() != indices.len())
+            || indices
+                .iter()
+                .any(|&slot| usize::from(slot) >= originals.len())
+        {
+            return Err(AtlasError::Palette("invalid indexed picture"));
+        }
+        let mut region = self.reserve(width, height)?;
+        region.original = Some((self.original(originals), self.filter));
+        for (i, pixel) in self
+            .rows(region)
+            .flat_map(|row| row.chunks_exact_mut(4))
+            .enumerate()
+        {
+            pixel.copy_from_slice(&[indices[i], coverage.map_or(255, |a| a[i]), 255, 0]);
+        }
+        Ok(region)
+    }
+
+    fn original(&mut self, colors: &[Color]) -> Palette {
+        if let Some((id, _)) = self.palettes.iter().find(|(_, keys)| keys == colors) {
+            return *id;
+        }
+        let id = Palette(TextureId::new());
+        self.palettes.push((id, colors.to_vec()));
+        id
+    }
+
+    fn reserve(&mut self, width: u32, height: u32) -> Result<Region, AtlasError> {
         if width > LONGEST || height > LONGEST {
             return Err(AtlasError::TooLarge { width, height });
         }
@@ -180,12 +291,25 @@ impl AtlasBuilder {
                 (self.pages.len() - 1, place)
             }
         };
-        self.pages[page].write(image, x, y, self.stride);
+        let bottom = (y + height) as usize * self.stride as usize * 4;
+        let pixels = &mut self.pages[page].pixels;
+        if pixels.len() < bottom {
+            pixels.resize(bottom, 0);
+        }
         Ok(Region {
             texture: self.id,
+            original: None,
             page: page as u16,
             area: [x, y, width, height].map(|v| v as u16),
         })
+    }
+
+    fn rows(&mut self, region: Region) -> impl Iterator<Item = &mut [u8]> {
+        let [x, y, width, height] = region.area.map(usize::from);
+        let stride = self.stride as usize * 4;
+        self.pages[usize::from(region.page)].pixels[y * stride..(y + height) * stride]
+            .chunks_exact_mut(stride)
+            .map(move |row| &mut row[x * 4..(x + width) * 4])
     }
 
     /// Size that holds every page.
@@ -231,6 +355,7 @@ impl fmt::Display for AtlasError {
                 write!(f, "image of {width}x{height} pixels exceeds {LONGEST}")
             }
             Self::Full => f.write_str("atlas needs more than 256 pages"),
+            Self::Palette(message) => f.write_str(message),
         }
     }
 }
@@ -296,28 +421,13 @@ impl Page {
         self.used = [self.used[0].max(end), self.used[1].max(y + height)];
         Some([x, y])
     }
-
-    fn write(&mut self, image: &Image, x: u32, y: u32, stride: u32) {
-        let row = stride as usize * 4;
-        let bottom = (y + image.height()) as usize * row;
-        if self.pixels.len() < bottom {
-            self.pixels.resize(bottom, 0);
-        }
-        let start = y as usize * row + x as usize * 4;
-        for (to, from) in self.pixels[start..]
-            .chunks_mut(row)
-            .zip(image.pixels().chunks_exact(image.width() as usize * 4))
-        {
-            premultiply(from, &mut to[..from.len()]);
-        }
-    }
 }
 
 /// Premultiplies RGB by alpha, rounding to the nearest byte and preserving alpha.
 /// Transparent texels contribute no color during filtering or blending.
 // Keep this out of the row loop so the compiler can vectorize it independently.
 #[inline(never)]
-fn premultiply(from: &[u8], to: &mut [u8]) {
+pub(crate) fn premultiply(from: &[u8], to: &mut [u8]) {
     // Process eight pixels with per-byte multipliers; multiplying alpha by 255 preserves it.
     // AArch64 uses the pixel loop below, which supports deinterleaving vector loads.
     let blocks = from.len() / 32 * 32 * usize::from(cfg!(not(target_arch = "aarch64")));

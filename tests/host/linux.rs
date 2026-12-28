@@ -108,9 +108,16 @@ fn window(peer: Other) {
         true => Color::rgb(0x11, 0x22, 0x33),
         false => Color::rgba(0xFF, 0, 0, 0x80),
     });
-    let config = Config::new("Größe", 320, 200).with_icon(icon.unwrap());
+    let config = Config::new("Größe", 320, 200)
+        .with_icon(icon.unwrap())
+        .fullscreen();
     play(config, move |game| async move {
         let window = game.now().view as c_ulong;
+        // No window manager runs here, so inspect the startup request itself.
+        assert_eq!(
+            peer.get(window, "_NET_WM_STATE"),
+            Some((xlib::XA_ATOM, vec![peer.atom("_NET_WM_STATE_FULLSCREEN")]))
+        );
         let title = "Größe".as_bytes().to_vec();
         let utf8 = peer.atom("UTF8_STRING");
         assert_eq!(peer.get(window, "_NET_WM_NAME"), Some((utf8, title)));

@@ -541,6 +541,162 @@ fn cameras_map_the_world_onto_their_viewport_and_clip_to_it() {
 }
 
 #[test]
+fn split_cameras_apply_sprite_then_shader_then_palette_before_the_hud_and_window() {
+    let mut stage = Stage::new(9., 4.).unwrap();
+    stage.screen().scale = 2.;
+    let g = stage.graphics();
+    let mut atlas = AtlasBuilder::new(Filter::Nearest);
+    let tile = atlas
+        .add_indexed(4, 1, &[0, 0, 0, 1], None, &[INK, BLUE])
+        .unwrap();
+    g.load(atlas).unwrap();
+    let paint = g.create_palette(&[INK, BLUE]).unwrap();
+    g.set_palette_slot(paint, 0, RED).unwrap();
+    let mono = g.create_palette(&[INK, PAPER]).unwrap();
+    let swap = g.create_palette(&[BLUE]).unwrap();
+    g.set_palette_color(swap, BLUE, GREEN).unwrap();
+    let fx = g
+        .load_effect(
+            "exchange",
+            "vec4 effect(vec2 uv) {
+        vec4 c = picture(uv); return mix(c, c.bgra, params.w);
+    }",
+        )
+        .unwrap();
+    let mut scene = Scene::new();
+    scene.sprite((12., 5.5), Sprite::new(tile).with_palette(paint));
+    let mut hud = Scene::new();
+    hud.panel(Rect::new(1., 1., 4., 0.5), 0., BLUE);
+    let view = |x| Camera::new(Rect::new(10., 5., 4., 2.), Rect::new(x, 1., 4., 2.));
+    let left = view(-1.).with_palette(ScreenPalette::NearestOklab(mono));
+    let right = view(4.).with_palette(ScreenPalette::Replace(swap));
+    let draw = |stage: &mut Stage, strength, capture| {
+        let mut photo = None;
+        stage.frame(0., &mut |f| {
+            let mut window = f.graphics.window(RED);
+            window.draw(&scene, left);
+            window.draw(&scene, right.with_effect(fx, [0., 0., 0., strength]));
+            window.draw(&hud, f.screen.camera());
+            if capture {
+                photo = Some(f.graphics.capture_window().unwrap());
+            }
+            Flow::Wait
+        });
+        let image = stage.picture().unwrap();
+        if let Some(photo) = photo {
+            assert_eq!(photo, image);
+        }
+        image
+    };
+    let row = |image: &Image| [0, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16].map(|x| at(image, x, 3));
+    let first = draw(&mut stage, 1., true);
+    assert_eq!(
+        row(&first),
+        [PAPER, PAPER, INK, INK, RED, RED, GREEN, GREEN, RED, RED, RED]
+    );
+    assert_eq!([2, 6, 9].map(|x| at(&first, x, 2)), [BLUE; 3]);
+    assert_eq!([0, 12].map(|x| at(&first, x, 4)), [RED; 2]);
+    assert_eq!(draw(&mut stage, 1., false), first);
+    assert!(!stage.painted());
+    assert_eq!(at(&draw(&mut stage, 0., false), 14, 3), GREEN);
+    stage.graphics().set_palette_slot(swap, 0, PAPER).unwrap();
+    assert_eq!(at(&draw(&mut stage, 0., false), 14, 3), PAPER);
+    let screen = stage.graphics().create_palette(&[PAPER, BLUE]).unwrap();
+    stage.graphics().set_palette_slot(screen, 0, INK).unwrap();
+    stage.graphics().set_palette_slot(screen, 1, GREEN).unwrap();
+    stage
+        .graphics()
+        .set_screen_palette(Some(ScreenPalette::Replace(screen)))
+        .unwrap();
+    let mapped = draw(&mut stage, 0., true);
+    assert_eq!(
+        [at(&mapped, 0, 3), at(&mapped, 14, 3), at(&mapped, 5, 2)],
+        [INK, INK, GREEN]
+    );
+    stage.graphics().set_screen_palette(None).unwrap();
+    stage.graphics().destroy_palette(swap);
+    assert_eq!(at(&draw(&mut stage, 1., false), 8, 3), BLUE);
+}
+
+#[test]
+fn consecutive_camera_draws_map_blended_pixels_together_on_a_target() {
+    let mut stage = stage();
+    let g = stage.graphics();
+    let t = g.create_target(4, 1, Filter::Nearest).unwrap();
+    let pink = Color::hex(0xff8080);
+    let palette = g.create_palette(&[pink, RED]).unwrap();
+    g.set_palette_slot(palette, 0, GREEN).unwrap();
+    g.set_palette_slot(palette, 1, BLUE).unwrap();
+    let area = Rect::new(0., 0., 4., 1.);
+    let camera = Camera::new(area, area);
+    let mapped = camera.with_palette(ScreenPalette::Replace(palette));
+    let mut base = Scene::new();
+    base.sprite(area.center(), Sprite::new(t.region())); // No feedback through a camera.
+    base.panel(Rect::new(0., 0., 2., 1.), 0., RED);
+    let mut light = Scene::new();
+    light.panel(Rect::new(1., 0., 1., 1.), 0., PAPER.faded(0.5));
+    let mut overlay = Scene::new();
+    overlay.panel(Rect::new(2., 0., 1., 1.), 0., RED);
+    for clear in [PAPER, pink] {
+        let mut target = g.target(t, clear);
+        target.draw(&base, mapped);
+        target.draw(&light, mapped);
+        target.draw(&overlay, camera);
+        let image = g.capture(t).unwrap();
+        assert_eq!(
+            [0, 1, 2, 3].map(|x| at(&image, x, 0)),
+            [BLUE, GREEN, RED, clear]
+        );
+    }
+    g.destroy_palette(palette);
+    g.target(t, PAPER).draw(&base, mapped);
+    assert_eq!(at(&g.capture(t).unwrap(), 0, 0), RED);
+    g.destroy_target(t);
+}
+
+#[test]
+fn camera_shaders_sample_local_pixels_and_refresh_when_only_params_or_size_change() {
+    let mut stage = Stage::new(8., 4.).unwrap();
+    let shader = stage
+        .graphics()
+        .load_effect(
+            "offset",
+            "vec4 effect(vec2 uv) {
+        return picture(uv + params.xy / size);
+    }",
+        )
+        .unwrap();
+    let mut scene = Scene::new();
+    scene.panel(Rect::new(0., 0., 2., 2.), 0., RED);
+    scene.panel(Rect::new(2., 0., 2., 2.), 0., GREEN);
+    let draw = |stage: &mut Stage, shift| {
+        stage.frame(0., &mut |f| {
+            let area = Rect::new(0., 0., 4., 2.);
+            let camera = Camera::new(area, area.translated((1., 1.)))
+                .with_effect(shader, [shift, 0., 0., 0.]);
+            f.graphics.window(BLUE).draw(&scene, camera);
+            Flow::Wait
+        });
+        stage.picture().unwrap()
+    };
+    let a = draw(&mut stage, 0.);
+    assert_eq!(draw(&mut stage, 0.), a);
+    assert!(!stage.painted());
+    let b = draw(&mut stage, 1.);
+    assert_eq!(
+        [at(&a, 2, 1), at(&b, 2, 1), at(&b, 4, 1), at(&b, 5, 1)],
+        [RED, GREEN, GREEN, BLUE]
+    );
+    stage.screen().scale = 2.;
+    let c = draw(&mut stage, 1.);
+    assert_eq!(
+        [4, 5, 9, 10].map(|x| at(&c, x, 2)),
+        [RED, GREEN, GREEN, BLUE]
+    );
+    assert_eq!(at(&show(&mut stage, &scene), 5, 2), GREEN);
+}
+
+#[test]
 fn targets_are_upright_feed_each_other_and_never_themselves() {
     let mut stage = stage();
     let art = load(&mut stage, Filter::Nearest, &[&quarters(8)])[0];
@@ -962,4 +1118,384 @@ fn a_window_can_be_photographed_while_it_is_drawn() {
         Flow::Wait
     });
     assert_eq!(photo.unwrap(), stage.picture().unwrap());
+}
+
+#[test]
+fn palette_swaps_address_original_rgb_before_alpha_and_keep_sprites_independent() {
+    let mut stage = stage();
+    let near = Color::rgb(254, 0, 0);
+    // These share an atlas lookup bucket with red. Only the first is a key.
+    let pink = Color::hex(0xff063d);
+    let rose = Color::hex(0xff1055);
+    let art = [
+        RED,
+        INK,
+        near,
+        RED.faded(0.5),
+        RED.faded(0.),
+        near.faded(0.25),
+        pink,
+        rose,
+    ];
+    let image = Image::painted(8, 1, |at| art[at.x as usize]).unwrap();
+    let keys = [RED, INK, pink];
+    let mut atlas = AtlasBuilder::new(Filter::Nearest);
+    let region = atlas.add_paletted(&image, &keys).unwrap();
+    let indexed = atlas.add_indexed(1, 1, &[2], None, &keys).unwrap();
+    let ordinary = atlas.add(&image).unwrap();
+    let g = stage.graphics();
+    let atlas = g.load(atlas).unwrap();
+    let sky = g.create_palette(&keys).unwrap();
+    g.set_palette_color(sky, RED, INK).unwrap();
+    g.set_palette_color(sky, INK, BLUE).unwrap();
+    g.set_palette_color(sky, pink, GREEN).unwrap();
+    let other = g.clone_palette(sky).unwrap();
+    let wrong = g.create_palette(&[INK, RED, pink]).unwrap();
+    g.validate_palette(region, sky).unwrap();
+    assert!(g.validate_palette(region, wrong).is_err());
+    assert!(g.validate_palette(ordinary, sky).is_err());
+    let mut scene = Scene::new();
+    let sprite = Sprite::new(region).with_anchor(Vec2::ZERO);
+    for (row, item) in [
+        sprite.with_palette(sky),
+        sprite.with_palette(other),
+        sprite,
+        sprite.with_palette(sky),
+        sprite.with_palette(wrong),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        scene.group(Group::ordered(row as i32), |s| {
+            s.sprite((0., row as f32), item)
+        });
+    }
+    scene.panel(Rect::new(8., 0., 2., 2.), 0., GREEN);
+    scene.sprite((10.5, 0.5), Sprite::new(indexed).with_palette(sky));
+    let frame = show(&mut stage, &scene);
+    assert_eq!(at(&frame, 10, 0), GREEN);
+    let row = |frame: &Image, y| [0, 1, 2, 3, 4, 5, 6, 7].map(|x| at(frame, x, y));
+    let swapped = [
+        INK,
+        BLUE,
+        near,
+        Color::hex(0x7f7f7f),
+        PAPER,
+        Color::hex(0xffbfbf),
+        GREEN,
+        rose,
+    ];
+    assert_eq!(row(&frame, 0), swapped);
+    assert_eq!(row(&frame, 1), swapped);
+    assert_eq!(at(&frame, 0, 2), RED);
+    assert_eq!(at(&frame, 0, 4), PAPER);
+    assert_eq!(at(&frame, 8, 0), GREEN);
+    stage.graphics().set_palette_color(sky, RED, RED).unwrap();
+    let frame = show(&mut stage, &scene);
+    assert_eq!([at(&frame, 0, 0), at(&frame, 0, 3)], [RED; 2]);
+    assert_eq!(row(&frame, 1), swapped);
+    stage.graphics().destroy_palette(sky);
+    assert_eq!(at(&show(&mut stage, &scene), 0, 0), PAPER);
+    let new = stage.graphics().create_palette(&keys).unwrap();
+    assert_ne!(sky, new);
+    assert!(stage.graphics().clone_palette(sky).is_err());
+    assert_eq!(at(&show(&mut stage, &scene), 0, 0), PAPER);
+    stage.graphics().unload(atlas);
+    stage.graphics().unload(atlas);
+    assert!(stage.graphics().validate_palette(region, other).is_err());
+    assert_eq!(at(&show(&mut stage, &scene), 0, 1), PAPER);
+}
+
+#[test]
+fn indexed_slots_resolve_before_filtering_effects_and_tint() {
+    let mut stage = stage();
+    let keys = [RED, RED, GREEN];
+    let mut atlas = AtlasBuilder::new(Filter::Linear);
+    let strip = atlas
+        .add_indexed(4, 1, &[2, 0, 1, 2], Some(&[255, 255, 128, 255]), &keys)
+        .unwrap();
+    let g = stage.graphics();
+    g.load(atlas).unwrap();
+    let p = g.create_indexed_palette(&keys).unwrap();
+    assert!(g.set_palette_color(p, RED, BLUE).is_err());
+    assert!(g
+        .set_screen_palette(Some(ScreenPalette::Replace(p)))
+        .is_err());
+    g.set_palette_slot(p, 1, BLUE).unwrap();
+    let fx = g
+        .load_effect("swap", "vec4 effect(vec2 uv) { return picture(uv).bgra; }")
+        .unwrap();
+    let mut scene = Scene::new();
+    let sprite = Sprite::new(strip.part(1, 0, 2, 1))
+        .with_palette(p)
+        .with_size((9., 1.))
+        .with_anchor(Vec2::ZERO);
+    scene.sprite((0., 0.), sprite);
+    scene.sprite(
+        (0., 1.),
+        sprite
+            .with_effect(fx, [0.; 4])
+            .with_tint(Color::rgb(255, 255, 100)),
+    );
+    let image = show(&mut stage, &scene);
+    assert_eq!(
+        [at(&image, 0, 0), at(&image, 8, 0)],
+        [RED, Color::hex(0x7f7fff)]
+    );
+    assert_eq!(at(&image, 0, 1), Color::rgb(0, 0, 100));
+    assert_eq!(at(&image, 8, 1), Color::hex(0xff7f7f));
+    // Halfway between opaque red and half-alpha blue, over white.
+    let mid = at(&image, 4, 0);
+    assert!(
+        mid.r.abs_diff(191) <= 1 && mid.g.abs_diff(64) <= 1 && mid.b.abs_diff(128) <= 1,
+        "{mid:?}"
+    );
+}
+
+#[test]
+fn cycling_a_subrange_refreshes_a_retained_target_only_on_real_changes() {
+    let mut stage = stage();
+    let keys = [INK, RED, GREEN, BLUE, PAPER];
+    let mut atlas = AtlasBuilder::new(Filter::Nearest);
+    let strip = atlas
+        .add_indexed(5, 1, &[0, 1, 2, 3, 4], None, &keys)
+        .unwrap();
+    let g = stage.graphics();
+    g.load(atlas).unwrap();
+    let p = g.create_palette(&keys).unwrap();
+    let target = g.create_target(64, 64, Filter::Nearest).unwrap();
+    let mut world = Scene::new();
+    world.sprite((2.5, 0.5), Sprite::new(strip).with_palette(p));
+    let mut window = Scene::new();
+    window.sprite((32., 32.), Sprite::new(target.region()));
+    let draw = |stage: &mut Stage| {
+        stage.frame(0., &mut |frame| {
+            let camera = frame.screen.camera();
+            frame.graphics.target(target, INK).draw(&world, camera);
+            frame.graphics.window(PAPER).draw(&window, camera);
+            Flow::Wait
+        });
+        let image = stage.picture().unwrap();
+        [0, 1, 2, 3, 4].map(|x| at(&image, x, 0))
+    };
+    assert_eq!(draw(&mut stage), keys);
+    stage.graphics().rotate_palette(p, 1..5, 5).unwrap();
+    let rotated = [INK, PAPER, RED, GREEN, BLUE];
+    assert_eq!(draw(&mut stage), rotated);
+    stage.graphics().rotate_palette(p, 1..5, -8).unwrap();
+    stage.graphics().set_palette_color(p, RED, PAPER).unwrap();
+    assert_eq!(draw(&mut stage), rotated);
+    assert!(!stage.painted());
+    stage.graphics().rotate_palette(p, 1..5, -1).unwrap();
+    assert_eq!(draw(&mut stage), keys);
+    assert!(stage.painted());
+}
+
+#[test]
+fn screen_palette_maps_the_finished_window_including_clears_overlays_and_captures() {
+    let mut stage = stage();
+    let mut scene = Scene::new();
+    scene.panel(Rect::new(1., 1., 5., 3.), 0., RED);
+    scene.panel(Rect::new(3., 1., 2., 3.), 0., PAPER.faded(0.5));
+    let g = stage.graphics();
+    let p = g.create_palette(&[RED, PAPER, INK]).unwrap();
+    g.set_palette_color(p, RED, INK).unwrap();
+    g.set_palette_color(p, INK, BLUE).unwrap();
+    g.set_palette_color(p, PAPER, GREEN).unwrap();
+    g.set_screen_palette(None).unwrap();
+    g.set_screen_palette(Some(ScreenPalette::Nearest(p)))
+        .unwrap();
+    g.set_screen_palette(None).unwrap();
+    g.set_screen_palette(Some(ScreenPalette::Replace(p)))
+        .unwrap();
+    let mut photo = None;
+    stage.frame(0., &mut |frame| {
+        frame
+            .graphics
+            .window(PAPER)
+            .draw(&scene, frame.screen.camera());
+        photo = Some(frame.graphics.capture_window().unwrap());
+        Flow::Wait
+    });
+    let first = stage.picture().unwrap();
+    assert_eq!(photo.unwrap(), first);
+    assert_eq!(
+        [at(&first, 0, 0), at(&first, 1, 1), at(&first, 3, 1)],
+        [GREEN, INK, Color::hex(0xff8080)]
+    );
+    assert_eq!(show(&mut stage, &scene), first);
+    assert!(!stage.painted());
+    stage.graphics().set_palette_color(p, RED, BLUE).unwrap();
+    assert_eq!(at(&show(&mut stage, &scene), 1, 1), BLUE);
+    assert!(stage.painted());
+    stage.screen().size = vec2(13., 7.);
+    stage.screen().scale = 2.;
+    let resized = show(&mut stage, &scene);
+    assert_eq!([at(&resized, 2, 2), at(&resized, 25, 13)], [BLUE, GREEN]);
+    stage.graphics().set_screen_palette(None).unwrap();
+    assert_eq!(at(&show(&mut stage, &scene), 2, 2), RED);
+    show(&mut stage, &scene);
+    assert!(!stage.painted());
+}
+
+#[test]
+fn nearest_uses_the_displayed_colors_and_first_slot_on_ties() {
+    let mut stage = stage();
+    let mut scene = Scene::new();
+    scene.panel(Rect::new(0., 0., 4., 1.), 0., Color::hex(0x808080));
+    // At the low corner of a cell, the first slot ties a closer-to-center neighbor.
+    for size in [2, 64] {
+        let g = stage.graphics();
+        let mut keys = vec![INK; size];
+        keys[..2].copy_from_slice(&[RED, BLUE]);
+        let p = g.create_indexed_palette(&keys).unwrap();
+        g.set_palette_color(p, RED, Color::hex(0x7f8080)).unwrap();
+        g.set_palette_color(p, BLUE, Color::hex(0x818080)).unwrap();
+        g.set_screen_palette(Some(ScreenPalette::Nearest(p)))
+            .unwrap();
+        let frame = show(&mut stage, &scene);
+        assert_eq!(
+            [at(&frame, 0, 0), at(&frame, 0, 1)],
+            [Color::hex(0x7f8080), Color::hex(0x818080)]
+        );
+        stage.graphics().rotate_palette(p, 0..2, 1).unwrap();
+        assert_eq!(at(&show(&mut stage, &scene), 0, 0), Color::hex(0x818080));
+        stage.graphics().destroy_palette(p);
+        assert_eq!(at(&show(&mut stage, &scene), 0, 0), Color::hex(0x808080));
+    }
+}
+
+#[test]
+fn oklab_matches_straight_colors_and_preserves_coverage_across_mode_changes() {
+    let mut stage = stage();
+    let p = stage.graphics().create_palette(&[INK, PAPER]).unwrap();
+    let mut scene = Scene::new();
+    scene.panel(Rect::new(0., 0., 1., 1.), 0., GREEN);
+    scene.panel(Rect::new(1., 0., 1., 1.), 0., BLUE);
+    scene.panel(Rect::new(2., 0., 1., 1.), 0., RED.faded(0.25));
+    let draw = |stage: &mut Stage, mode| {
+        stage.graphics().set_screen_palette(Some(mode)).unwrap();
+        stage.frame(0., &mut |f| {
+            f.graphics
+                .window(Color::TRANSPARENT)
+                .draw(&scene, f.screen.camera());
+            Flow::Wait
+        });
+        let image = stage.picture().unwrap();
+        [0, 1, 2, 3].map(|x| at(&image, x, 0))
+    };
+    // Pure green and red are nearer black in byte RGB. Both have OKLab L > 0.5.
+    assert_eq!(
+        draw(&mut stage, ScreenPalette::Nearest(p)),
+        [INK, INK, INK.faded(0.25), Color::TRANSPARENT]
+    );
+    assert_eq!(
+        draw(&mut stage, ScreenPalette::NearestOklab(p)),
+        [PAPER, INK, PAPER.faded(0.25), Color::TRANSPARENT]
+    );
+    stage.graphics().set_palette_slot(p, 1, GREEN).unwrap();
+    assert_eq!(draw(&mut stage, ScreenPalette::NearestOklab(p))[0], GREEN);
+    assert_eq!(draw(&mut stage, ScreenPalette::Nearest(p))[0], GREEN);
+}
+
+#[test]
+fn nearest_keeps_late_winners_in_dense_colors_across_edits() {
+    let mut stage = stage();
+    let mut colors = [INK; 256];
+    colors[255] = Color::hex(0x1f1f1f);
+    let p = stage.graphics().create_indexed_palette(&colors).unwrap();
+    stage
+        .graphics()
+        .set_screen_palette(Some(ScreenPalette::Nearest(p)))
+        .unwrap();
+    let mut scene = Scene::new();
+    scene.panel(Rect::new(0., 0., 1., 1.), 0., Color::hex(0x1e1e1e));
+    assert_eq!(at(&show(&mut stage, &scene), 0, 0), colors[255]);
+    // Both handles have the same revision, but different winners in the same cell.
+    let g = stage.graphics();
+    let other = g.create_indexed_palette(&[PAPER; 16]).unwrap();
+    g.set_screen_palette(Some(ScreenPalette::Nearest(other)))
+        .unwrap();
+    assert_eq!(at(&show(&mut stage, &scene), 0, 0), PAPER);
+    stage
+        .graphics()
+        .set_screen_palette(Some(ScreenPalette::Nearest(p)))
+        .unwrap();
+    assert_eq!(at(&show(&mut stage, &scene), 0, 0), colors[255]);
+    stage.graphics().set_palette_slot(p, 255, PAPER).unwrap();
+    let edited = show(&mut stage, &scene);
+    assert_eq!([at(&edited, 0, 0), at(&edited, 1, 0)], [INK, PAPER]);
+    assert_eq!(show(&mut stage, &scene), edited);
+    assert!(!stage.painted());
+
+    // Both black and blue 1 fall inside the same closed OKLab cell, so all 256
+    // slots must compete. Truncating the list would lose the only blue pixel.
+    let dim_blue = Color::rgb(0, 0, 1);
+    let g = stage.graphics();
+    g.set_palette_slot(p, 255, dim_blue).unwrap();
+    g.set_screen_palette(Some(ScreenPalette::NearestOklab(p)))
+        .unwrap();
+    scene.clear();
+    scene.panel(Rect::new(0., 0., 1., 1.), 0., dim_blue);
+    assert_eq!(at(&show(&mut stage, &scene), 0, 0), dim_blue);
+}
+
+#[test]
+fn every_palette_size_can_address_its_last_slot() {
+    let mut stage = stage();
+    for n in [1, 8, 16, 24, 32, 64, 256] {
+        let keys: Vec<_> = (0..n).map(|i| Color::rgb((i * 73) as u8, 0, 50)).collect();
+        let last = keys[n - 1];
+        let mut atlas = AtlasBuilder::new(Filter::Nearest);
+        let region = atlas
+            .add_paletted(&Image::filled(1, 1, last).unwrap(), &keys)
+            .unwrap();
+        let g = stage.graphics();
+        let loaded = g.load(atlas).unwrap();
+        let p = g.create_palette(&keys).unwrap();
+        g.set_palette_color(p, last, GREEN).unwrap();
+        let mut scene = Scene::new();
+        scene.sprite((0.5, 0.5), Sprite::new(region).with_palette(p));
+        scene.sprite((1.5, 0.5), Sprite::new(region));
+        scene.panel(Rect::new(2., 0., 1., 1.), 0., Color::rgb(0, 254, 1));
+        g.set_screen_palette(Some(ScreenPalette::Replace(p)))
+            .unwrap();
+        let image = show(&mut stage, &scene);
+        assert_eq!(
+            [at(&image, 0, 0), at(&image, 1, 0), at(&image, 2, 0)],
+            [GREEN, GREEN, Color::rgb(0, 254, 1)],
+            "{n}"
+        );
+        stage
+            .graphics()
+            .set_screen_palette(Some(ScreenPalette::Nearest(p)))
+            .unwrap();
+        assert_eq!(at(&show(&mut stage, &scene), 2, 0), GREEN);
+        stage.graphics().destroy_palette(p);
+        stage.graphics().unload(loaded);
+    }
+}
+
+#[test]
+fn invalid_palette_edits_and_imports_leave_the_resources_usable() {
+    let mut stage = Stage::blind(2., 2.);
+    let g = stage.graphics();
+    let mut atlas = AtlasBuilder::new(Filter::Nearest);
+    let art = Image::filled(1, 1, RED).unwrap();
+    for invalid in [&[][..], &[RED, RED], &[Color::TRANSPARENT], &[RED; 257]] {
+        assert!(g.create_palette(invalid).is_err());
+        assert!(atlas.add_paletted(&art, invalid).is_err());
+    }
+    assert!(atlas.add_indexed(1, 1, &[1], None, &[RED]).is_err());
+    assert!(atlas.add_indexed(1, 1, &[0], Some(&[]), &[RED]).is_err());
+    let region = atlas.add_paletted(&art, &[RED]).unwrap();
+    g.load(atlas).unwrap();
+    let p = g.create_palette(&[RED]).unwrap();
+    assert!(g.set_palette_color(p, BLUE, GREEN).is_err());
+    assert!(g.set_palette_color(p, RED, Color::TRANSPARENT).is_err());
+    assert!(g.rotate_palette(p, 0..0, 1).is_err());
+    assert!(g.rotate_palette(p, 0..2, 1).is_err());
+    assert!(g.set_palette_slot(p, usize::MAX, GREEN).is_err());
+    g.validate_palette(region, p).unwrap();
+    g.set_palette_color(p, RED, BLUE).unwrap();
 }

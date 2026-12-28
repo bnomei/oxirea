@@ -1,5 +1,6 @@
 //! Rectangles and cameras in a top-left-origin, y-down space.
 
+use crate::{Effect, ScreenPalette};
 use glam::Vec2;
 
 /// An axis-aligned rectangle with its origin at the top left.
@@ -104,6 +105,11 @@ impl Rect {
 /// [`Target`](crate::Target). The two rectangles may differ in aspect ratio,
 /// which stretches the world.
 ///
+/// Consecutive draws through the same processed camera form one transparent layer.
+/// Oxirea blends the scenes, runs the camera effect, then maps its colors before
+/// compositing over earlier draws. The canvas clear and other cameras stay outside
+/// the layer. A [window palette](crate::Graphics::set_screen_palette) runs last.
+///
 /// # Examples
 ///
 /// ```
@@ -123,12 +129,42 @@ pub struct Camera {
     pub world: Rect,
     /// Canvas area to fill.
     pub viewport: Rect,
+    /// Optional mapping of the finished view, after its effect.
+    pub palette: Option<ScreenPalette>,
+    /// Fragment effect and the four values it receives as `params`.
+    pub effect: Option<(Effect, [f32; 4])>,
 }
 
 impl Camera {
     /// Shows `world` in `viewport`.
     pub const fn new(world: Rect, viewport: Rect) -> Self {
-        Self { world, viewport }
+        Self {
+            world,
+            viewport,
+            palette: None,
+            effect: None,
+        }
+    }
+
+    /// Maps just this view. A missing palette or ambiguous replacement keys skip
+    /// the mapping. Transparent pixels let earlier layers show through.
+    #[must_use]
+    pub const fn with_palette(self, palette: ScreenPalette) -> Self {
+        Self {
+            palette: Some(palette),
+            ..self
+        }
+    }
+
+    /// Runs a [shader](crate::Graphics::load_effect) over the visible viewport.
+    /// `picture(uv)` samples only this layer, `size` is its physical pixel size,
+    /// and `params` can change each frame. Input coordinates are unaffected.
+    #[must_use]
+    pub const fn with_effect(self, effect: Effect, params: [f32; 4]) -> Self {
+        Self {
+            effect: Some((effect, params)),
+            ..self
+        }
     }
 
     /// Shows all of `world` as large as possible in the middle of `area`, without stretching it.

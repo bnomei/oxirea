@@ -17,8 +17,10 @@
 //! | --- | --- |
 //! | Open a window and pace frames | [`run`], [`Config`], [`Frame`], [`Flow`], [`Waker`] |
 //! | Record pictures, shapes and text | [`Scene`], [`Sprite`], [`Shape`], [`Group`], [`Font`] |
-//! | Generate or load images | [`Image`], [`AtlasBuilder`], [`Region`], [`Graphics::load`] |
-//! | Cache a backdrop or add a shader | [`Target`], [`Effect`] |
+//! | Draw or present a packed one-bit frame | [`monochrome::Monochrome`], [`monochrome::FramePresenter`] |
+//! | Load images or update pixels | [`Image`], [`AtlasBuilder`], [`Region`], [`Graphics::load`], [`DynamicTexture`] |
+//! | Swap sprite colors or limit a view or the finished frame | [`Palette`], [`Camera::with_palette`], [`ScreenPalette`] |
+//! | Cache a backdrop or add a shader | [`Target`], [`Effect`], [`Camera::with_effect`] |
 //! | React to fingers, mouse and keys | [`Touch`], [`Gesture`], [`Feel`], [`Input`], [`Event`] |
 //! | Test a game without a window | `testkit::Stage`, behind the `testkit` feature |
 //!
@@ -27,8 +29,8 @@
 //! The origin is at the top left and `y` increases downward. Window coordinates, pointer
 //! positions, and [`Screen::safe_area`] use points. Images and target canvases use pixels.
 //! [`Screen::scale`] gives pixels per point. Use [`Camera::to_world`] to convert a position on
-//! the window canvas to scene coordinates. Angles use clockwise radians. [`Color`] stores sRGB
-//! bytes with straight alpha.
+//! the window canvas to scene coordinates. Scene rotations use clockwise radians, while
+//! [`monochrome`] rotations use clockwise degrees. [`Color`] stores sRGB bytes with straight alpha.
 //!
 //! # Examples and testing
 //!
@@ -68,6 +70,7 @@ mod graphics;
 mod host;
 mod image;
 mod input;
+pub mod monochrome;
 mod platform;
 pub mod prelude;
 mod scene;
@@ -82,7 +85,8 @@ pub use color::Color;
 pub use font::{Font, FontError, TextMetrics};
 pub use geometry::{Camera, Rect};
 pub use gpu::Filter;
-pub use graphics::{Canvas, Graphics, GraphicsError, Target};
+pub use graphics::palette::{Palette, ScreenPalette};
+pub use graphics::{Canvas, DynamicTexture, Graphics, GraphicsError, Target};
 pub use host::{run, Config, Flow, Frame, Host, RunError, Screen, StartError, Time, Waker};
 pub use image::{Image, ImageError};
 pub use input::{Event, Input, Key, Modifiers, MouseButton, Pointer, PointerId, PointerPhase};

@@ -48,6 +48,36 @@ fn one_square(bencher: Bencher) {
     });
 }
 
+/// Move a full-screen gradient under a fixed palette so only the search cache is reusable.
+#[divan::bench(args = [8, 16, 64, 256])]
+fn nearest_palette(bencher: Bencher, count: u32) {
+    match_palette(bencher, count, ScreenPalette::Nearest);
+}
+
+#[divan::bench(args = [8, 16, 64, 256])]
+fn nearest_oklab(bencher: Bencher, count: u32) {
+    match_palette(bencher, count, ScreenPalette::NearestOklab);
+}
+
+fn match_palette(bencher: Bencher, count: u32, mode: fn(Palette) -> ScreenPalette) {
+    let (mut stage, sheet) = stage();
+    let colors: Vec<_> = (0..count).map(|i| Color::hex(i * 0x9e3779)).collect();
+    let palette = stage.graphics().create_palette(&colors).unwrap();
+    stage
+        .graphics()
+        .set_screen_palette(Some(mode(palette)))
+        .unwrap();
+    let sprite = Sprite::new(sheet).with_size(SCREEN);
+    let (mut scene, mut turn) = (Scene::new(), 0.0);
+    bencher.bench_local(|| {
+        turn = 1.0 - turn;
+        scene.clear();
+        scene.sprite(SCREEN * 0.5 + vec2(turn, 0.0), sprite);
+        show(&mut stage, &scene);
+        stage.finish();
+    });
+}
+
 /// Render the same mixed scene as `canvas::world`.
 #[divan::bench]
 fn world(bencher: Bencher) {
