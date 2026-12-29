@@ -557,6 +557,7 @@ fn hiding(peer: Other) {
             peer.button(1, false);
             peer.key(W, false);
             peer.key(A, true);
+            // Delay the resume request on the peer's connection, not the host's event loop.
             peer.key_later(A, false, REST);
             match shown {
                 Some(name) => state(name),
@@ -806,8 +807,8 @@ fn assert_rested_since(before: u64) {
     assert!(used < 10, "{used}0 ms of work during a rest");
 }
 
-/// An X server without a screen or devices. It ends with its last connection, so it never
-/// outlives this process.
+/// A private X server with a dummy screen and a virtual touchscreen. The last client
+/// disconnecting shuts it down, so the main peer stays connected between scenarios.
 struct Server {
     process: Child,
     display: String,

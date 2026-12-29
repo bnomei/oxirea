@@ -14,8 +14,8 @@
 //! # Draw once, read the result immediately
 //!
 //! Shape methods take explicit [`LcdColor`] ink. Bitmap and [font](BitmapFont) draws
-//! on a display use its current [`DrawMode`]. A cursor drawn twice with XOR restores
-//! the terrain, so there is no need to save the pixels underneath it.
+//! on a display use its current [`DrawMode`]. On an opaque background, drawing
+//! a cursor twice with XOR restores the terrain without saving the pixels underneath.
 //!
 //! ```
 //! use oxirea::monochrome::{Display, LcdColor};
@@ -79,6 +79,8 @@ pub struct Display {
 
 impl Display {
     /// Creates a black drawing surface at the game's logical resolution.
+    /// The initial mode is [`DrawMode::Copy`]. The same size limits and panics
+    /// apply as for [`Bitmap::new`].
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             screen: Bitmap::new(width, height, LcdColor::Black),
@@ -107,8 +109,8 @@ impl Display {
             .unwrap_or(&mut self.screen)
     }
 
-    /// Selects an owned offscreen bitmap, or the screen for `None`. Inherit the current
-    /// mode, offset, clip and stencil. Popping restores both targets' drawing settings.
+    /// Selects an owned offscreen bitmap, or the screen for `None`. The selected
+    /// target inherits the current mode, offset, clip and stencil until popped.
     pub fn push_context(&mut self, mut bitmap: Option<Bitmap>) {
         let inherited = self.target().state.clone();
         let target = bitmap.as_mut().unwrap_or(&mut self.screen);
@@ -116,7 +118,9 @@ impl Display {
         self.stack.push((bitmap, self.mode, previous));
     }
 
-    /// Restores the previous target and mode. Returns the selected bitmap, if any.
+    /// Restores the previous target and mode without undoing pixel writes.
+    /// Returns the offscreen bitmap with its original drawing settings, or `None`
+    /// for a screen context or an empty stack. An empty stack is unchanged.
     pub fn pop_context(&mut self) -> Option<Bitmap> {
         let (mut bitmap, mode, previous) = self.stack.pop()?;
         bitmap.as_mut().unwrap_or(&mut self.screen).state = previous;

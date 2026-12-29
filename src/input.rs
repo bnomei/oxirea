@@ -1,8 +1,8 @@
 //! Ordered input events and the state derived from them once per frame.
 //!
 //! Every backend reports the same [`Event`] vocabulary in arrival order. [`Input`] preserves
-//! that order for text input and derives held-key and pointer state. Losing focus releases
-//! every key and cancels every pointer to prevent stale contacts or held keys.
+//! that order and derives key and pointer state. Losing focus or suspending the app releases
+//! held keys and cancels active contacts.
 
 use glam::Vec2;
 use std::collections::HashSet;
@@ -36,13 +36,13 @@ pub enum Event {
         /// Distance scrolled.
         delta: Vec2,
     },
-    /// Answers [`Host::request_paste`](crate::Host::request_paste). `None` when the
-    /// clipboard holds no text or the user declined.
+    /// Answers [`Host::request_paste`](crate::Host::request_paste). `None` if text was
+    /// unavailable, the transfer was unsupported or the user declined.
     Pasted(Option<String>),
     /// The window gained or lost keyboard focus.
     Focused(bool),
     /// The app is about to stop receiving frames. Save now; on iOS the process may never
-    /// run again. This frame is not shown.
+    /// run again. A frame that ends suspended is not shown.
     Suspended,
     /// Frames start again after [`Event::Suspended`].
     Resumed,
@@ -146,8 +146,9 @@ keys! {
 
 /// This frame's events and the resulting key and pointer state.
 ///
-/// Everything here lasts for one frame. A game with a fixed step reads [`Touch`](crate::Touch)
-/// instead, which retains taps and key presses until a step consumes them.
+/// Events, key transitions, text and scroll reset each frame. Held keys, active contacts
+/// and the last mouse position carry over. For a fixed step, [`Touch`](crate::Touch)
+/// retains gestures and key presses until a step consumes them.
 #[derive(Debug, Default)]
 pub struct Input {
     events: Vec<Event>,
@@ -164,7 +165,9 @@ pub struct Input {
 impl Input {
     /// Every event since the previous frame, oldest first.
     ///
-    /// Losing focus appends the key releases and pointer cancellations it implies.
+    /// Immediately after `Focused(false)` or [`Event::Suspended`], the list includes
+    /// releases for held keys in [`Key`] order with no modifiers, then cancellations for
+    /// active contacts in press order. Later events in the same frame still follow.
     pub fn events(&self) -> &[Event] {
         &self.events
     }
@@ -185,7 +188,8 @@ impl Input {
         self.released.contains(&key)
     }
 
-    /// Text typed this frame, in order.
+    /// This frame's [`Event::Text`] strings joined in order. Clipboard replies remain
+    /// separate [`Event::Pasted`] events.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -208,8 +212,9 @@ impl Input {
         })
     }
 
-    /// The latest mouse position, or `None` while the mouse is outside the window and on
-    /// touch screens.
+    /// The latest mouse position, which can be outside the window during a drag.
+    /// Returns `None` before the first mouse event or after [`PointerPhase::Leave`].
+    /// Finger events do not change it.
     pub fn mouse(&self) -> Option<Vec2> {
         self.hover
     }

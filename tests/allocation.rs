@@ -1,4 +1,5 @@
-//! A running game allocates nothing: recording, drawing and touching reuse their memory.
+//! Counts Rust allocations on the test thread after a blind stage has warmed up.
+//! This covers scene recording, drawing and touch handling, not a graphics driver.
 
 use oxirea::prelude::*;
 use oxirea::testkit::Stage;

@@ -1,3 +1,6 @@
+//! Pixel coverage of one-bit strokes, arcs and fills. XOR makes a corner or seam
+//! painted twice disappear, exposing overlaps that solid ink would hide.
+
 use oxirea::monochrome::{
     Bitmap,
     LcdColor::{Black, White, Xor},

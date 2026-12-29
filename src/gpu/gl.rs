@@ -137,6 +137,8 @@ struct Texture {
     framebuffer: Option<glow::Framebuffer>,
 }
 
+/// Owns an unshared EGL context. Destroying it releases the remaining GL objects,
+/// including programs and buffers created before a failed setup.
 pub(crate) struct Gl {
     gl: glow::Context,
     /// Dropped after `gl`, whose functions belong to it.
@@ -145,7 +147,7 @@ pub(crate) struct Gl {
     quads: Program,
     effects: Vec<Program>,
     textures: Vec<Option<Texture>>,
-    /// Fallback texture for batches without a picture.
+    /// Keeps both array samplers complete even when a batch uses no picture or palette.
     nothing: glow::Texture,
     glyphs: glow::Texture,
     stream: glow::Buffer,
@@ -167,6 +169,8 @@ impl Gl {
             let link = |main: &str| program(&gl, name, &(vertex.concat() + main), fragment);
             let (instances, quads) = (link(INSTANCE_VERTEX)?, link(QUAD_VERTEX)?);
             gl.delete_shader(fragment);
+            // This vertex array stays bound for the life of the context. Its element buffer
+            // binding is how `index_quads` and indexed draws share `corners` without rebinding.
             let array = gl.create_vertex_array().map_err(BackendError)?;
             gl.bind_vertex_array(Some(array));
             let stream = gl.create_buffer().map_err(BackendError)?;
@@ -177,6 +181,8 @@ impl Gl {
             }
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            // Glyph rows need byte alignment. Strided uploads must also restore
+            // UNPACK_ROW_LENGTH to zero for later tightly packed `update_rows` calls.
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
             let longest = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) as u32;
@@ -620,6 +626,8 @@ impl Backend for Gl {
     }
 }
 
+/// Configures edge clamping and filtering for textures without mipmaps.
+///
 /// # Safety
 ///
 /// `gl` must be current and a texture bound to `kind`.

@@ -147,7 +147,10 @@ impl Bitmap {
 
     /// Crops to the enclosing integer pixel bounds, leaving uncovered pixels
     /// transparent. Integer translation has no effect on this cropped image.
-    /// Returns `None` for invalid transforms or dimensions outside bitmap range.
+    /// The result starts with no draw offset, clip or stencil.
+    ///
+    /// Returns `None` for singular or non-finite matrices or dimensions above
+    /// `i32::MAX`. A valid transform of an empty source returns a 0 × 0 bitmap.
     pub fn transformed_bitmap(&self, mut matrix: BitmapAffine) -> Option<Self> {
         for row in &mut matrix {
             row[2] = row[2].fract();
@@ -168,6 +171,8 @@ impl Bitmap {
 
     /// Creates a tightly bounded bitmap, scaling each source axis before a
     /// clockwise rotation in degrees. Negative scales reflect the source.
+    /// Zero scales, non-finite inputs and results too large for
+    /// [`Self::transformed_bitmap`] return `None`.
     pub fn rotated_bitmap(&self, degrees: f32, scale_x: f32, scale_y: f32) -> Option<Self> {
         let (sin, cos) = match f64::from(degrees).rem_euclid(360.) {
             0. => (0., 1.),
@@ -182,8 +187,9 @@ impl Bitmap {
         ])
     }
 
-    /// Draws a bitmap through a destination-anchored Bayer stipple. `opacity`
-    /// rounds to sixteenths (0 skips all, 1 draws all); skipped pixels are untouched.
+    /// Draws through the same target-anchored Bayer pattern as [`ordered_dither_pattern`].
+    /// `opacity` is clamped to 0..=1 and rounded to sixteenths (NaN skips all).
+    /// Both the stipple and the source mask must admit a pixel for it to draw.
     pub fn draw_faded(&mut self, src: &Bitmap, x: i32, y: i32, opacity: f32, mode: DrawMode) {
         let count = coverage(opacity);
         if count == 0 {

@@ -33,7 +33,7 @@
 //! ```
 //!
 //! A [`Region`](crate::Region) identifies part of an atlas and is a copyable value you can keep
-//! on an entity. Consecutive sprites, shapes and text can share a draw call when they use one
-//! atlas and one clip. Effects and other drawing primitives can split that batch.
+//! on an entity. Consecutive sprites, shapes and text can share a draw call when they use the
+//! same clip and need at most one atlas and one palette. Changing effects can split the batch.
 //!
 //! **Next:** [`a03_text`](super::a03_text).

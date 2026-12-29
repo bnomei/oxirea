@@ -23,6 +23,8 @@ fn main() -> Result<(), RunError> {
             ('P', [30, 17, 17, 30, 16, 16, 16]),
             (' ', [0; 7]),
         ] {
+            // Align each five-bit row to the most significant bit. Reuse it as the
+            // opacity mask so the background shows through between strokes.
             let rows = rows.map(|r| r << 3);
             let glyph = Bitmap::from_planes(5, 7, 1, &rows, Some(&rows), LcdColor::White).unwrap();
             font.insert(letter, glyph, 6);

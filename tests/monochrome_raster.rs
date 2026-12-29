@@ -1,3 +1,6 @@
+//! Packed one-bit color and mask planes. Compare drawing with direct byte access
+//! and single-pixel writes across word boundaries, stencils and row padding.
+
 use oxirea::monochrome::{
     Bitmap, BitmapFlip, DrawMode,
     LcdColor::{self, Black, Clear, White, Xor},

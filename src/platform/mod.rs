@@ -1,7 +1,8 @@
 //! Windows, input and frame pacing of each system.
 //!
-//! Each system owns its event loop and hands events and frames to a
-//! [`Runner`](crate::host::Runner). Nothing outside this module knows which one is running.
+//! Each native event loop supplies input and window geometry in points to the
+//! [`Runner`](crate::host::Runner). After the callback it applies host requests and
+//! follows [`Next`](crate::host::Next) even when no repaint was needed.
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
@@ -29,7 +30,8 @@ use crate::{Event, MouseButton, Pointer, PointerId, PointerPhase};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use glam::Vec2;
 
-/// Turns a mouse's buttons and movements into pointer events.
+/// Tracks one contact per pressed button. Motion updates every active contact;
+/// without a press, hover and leave use the left button's pointer ID.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Default)]
 struct Mouse {

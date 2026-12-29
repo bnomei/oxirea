@@ -1,4 +1,4 @@
-//! Matching fingers to zones.
+//! Per-frame cost of hit testing and registering touch zones on a blind stage.
 
 #[path = "common.rs"]
 mod common;
@@ -12,7 +12,7 @@ fn main() {
     divan::main();
 }
 
-/// A frame with a tap that misses every zone, the slowest case.
+/// After the first frame registers the zones, each miss scans the entire list.
 #[divan::bench(args = [50, 500, 5_000])]
 fn a_tap_beside_every_zone(bencher: Bencher, count: usize) {
     let mut stage = Stage::blind(1280.0, 720.0);

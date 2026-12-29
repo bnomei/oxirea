@@ -278,9 +278,9 @@ pub enum GraphicsError {
         /// Longest edge the GPU allows.
         limit: u32,
     },
-    /// An effect does not compile. The text names the line in its source.
+    /// The graphics backend could not compile or link an effect.
     Effect(String),
-    /// The target no longer exists.
+    /// The target was destroyed, replaced by a resize or created in another context.
     TargetGone,
     /// The writable picture belongs to another graphics context.
     TextureGone,
@@ -360,11 +360,14 @@ impl Graphics {
         }
     }
 
-    /// Uploads the pages of an atlas. Its regions show their pictures from now on.
+    /// Uploads the atlas pages and their original color tables. Previously recorded
+    /// regions become drawable in this context. Pass the returned handle to
+    /// [`Self::unload`] to free both the pages and the tables.
     ///
     /// # Errors
     ///
     /// Returns an error when a page is too large for the GPU or the driver fails.
+    /// A failed upload leaves none of the atlas's regions drawable.
     pub fn load(&mut self, atlas: AtlasBuilder) -> Result<Atlas, GraphicsError> {
         let [width, height] = atlas.extent();
         self.check_size(width, height)?;
@@ -483,7 +486,8 @@ impl Graphics {
         Ok(())
     }
 
-    /// Frees a writable picture; its regions no longer draw.
+    /// Frees a writable picture. All copies of its region stop drawing on subsequent
+    /// recordings. Call this on the context that created the texture.
     pub fn destroy_dynamic_texture(&mut self, texture: DynamicTexture) {
         self.free(texture.region.texture);
     }
@@ -491,12 +495,15 @@ impl Graphics {
     /// Compiles an effect for [`Sprite::with_effect`](crate::Sprite::with_effect)
     /// or [`Camera::with_effect`]. Use a built-in [`monotron`](crate::monotron) shader
     /// or supply your own. Errors identify the effect by `name`.
-    /// Loading the same name and source again returns the first handle.
+    /// Loading the same name and source again returns the first handle. Each distinct
+    /// pair stays loaded for this context's lifetime. Animate with `params` rather
+    /// than generating new source each frame.
     ///
     /// `source` defines `vec4 effect(vec2 uv)` in the part of GLSL that Metal shares. `uv` runs
     /// from `(0, 0)` at the top left of the picture to `(1, 1)`. The function can read
-    /// `picture(uv)`, which never shows a neighboring picture, the picture's `size` in pixels
-    /// and the four `params` of the sprite or camera. Colors are multiplied by their alpha.
+    /// `picture(uv)`, which clamps samples to the picture's edge, the picture's `size` in
+    /// pixels and the four `params` of the sprite or camera. Both `picture` and `effect`
+    /// must return premultiplied RGBA. A blind test stage skips shader compilation.
     ///
     /// Write `2.0` for a float, never `2`: only Metal accepts both. Avoid the popular
     /// `fract(sin(x) * 43758.5)` noise, which differs from GPU to GPU.
@@ -554,8 +561,8 @@ impl Graphics {
     ///
     /// # Errors
     ///
-    /// Returns an error when the target is gone or cannot have this size. It then keeps its old
-    /// size.
+    /// A size change fails if this context does not own a live target or cannot allocate
+    /// the replacement. The handle stays unchanged. A matching size skips validation.
     pub fn resize_target(
         &mut self,
         target: &mut Target,
@@ -573,7 +580,8 @@ impl Graphics {
         Ok(())
     }
 
-    /// Frees an offscreen picture.
+    /// Discards pending writes to this target and invalidates all copies of its handle
+    /// and regions. A stale handle has no effect.
     pub fn destroy_target(&mut self, target: Target) {
         self.free(target.id);
     }
@@ -600,8 +608,10 @@ impl Graphics {
     /// The renderer processes targets in first-request order before the window. Request a
     /// target before any other target that samples it. A target cannot sample itself.
     ///
-    /// Record a target every frame it is shown. It is only painted again when the recording,
-    /// the clear color or a picture used in it changed.
+    /// Record the target each frame to pick up changes to its inputs. Unchanged recordings
+    /// reuse the previous pixels. Calling this again replaces pending draws to the same
+    /// target without changing its place in the queue. A stale handle yields a canvas
+    /// that ignores draws.
     pub fn target(&mut self, target: Target, clear: Color) -> Canvas<'_> {
         let slot = self.slot(target.id);
         if let Some(slot) = slot {
@@ -620,25 +630,28 @@ impl Graphics {
         }
     }
 
-    /// Copies what `target` shows, including this frame's drawing so far. Waits for the GPU, so
-    /// keep it to photos and tests.
+    /// Submits all pending targets in order, then reads `target` as a straight-alpha
+    /// [`Image`]. The window stays pending. Readback waits for the GPU, and converting
+    /// translucent pixels back from premultiplied bytes can round their RGB values.
     ///
     /// # Errors
     ///
-    /// Returns an error when the target is gone or the driver fails.
+    /// Returns an error for an invalid target, a blind test stage or a driver failure.
     pub fn capture(&mut self, target: Target) -> Result<Image, GraphicsError> {
         let slot = self.slot(target.id).ok_or(GraphicsError::TargetGone)?;
         self.paint(None)?;
         self.read(slot, target.size.map(u32::from))
     }
 
-    /// Captures this frame's window, including camera effects and the final screen palette.
-    /// Before recording begins, the image is transparent. Capture waits for the GPU
-    /// and leaves the window commands pending for presentation.
+    /// Captures this frame's window in physical pixels, including camera effects and the
+    /// final screen palette. Before [`Self::window`] the image is transparent, even if a
+    /// previous frame is still visible. Like [`Self::capture`], this waits for the GPU
+    /// and leaves window commands pending for presentation.
     ///
     /// # Errors
     ///
-    /// Returns an error when the driver fails.
+    /// Returns an error if the temporary target cannot be created, the stage is blind
+    /// or the driver fails.
     pub fn capture_window(&mut self) -> Result<Image, GraphicsError> {
         let [width, height] = self.size;
         let copy = self.create_target(width, height, Filter::Nearest)?;

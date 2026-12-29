@@ -1,4 +1,4 @@
-//! Image generation, PNG decoding, and atlas packing benchmarks.
+//! CPU costs of image generation, PNG decoding, atlas packing and font parsing.
 
 use divan::counter::BytesCount;
 use divan::{black_box, Bencher};
@@ -10,6 +10,7 @@ fn main() {
 
 const EDGE: u32 = 256;
 
+/// Measure throughput in uncompressed RGBA bytes, independent of PNG compression.
 fn pixels() -> BytesCount {
     BytesCount::new(EDGE * EDGE * 4)
 }

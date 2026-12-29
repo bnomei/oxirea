@@ -1,4 +1,4 @@
-//! Fonts, measuring, line breaks and the page of rasterized glyphs.
+//! Font metrics and line wrapping in scene units, with a glyph cache in physical pixels.
 
 use crate::gpu::{Backend, BackendError, GlyphPage};
 use std::fmt;
@@ -11,6 +11,10 @@ const FIRST_PAGE: u32 = 512;
 const LAST_PAGE: u32 = 4096;
 
 /// A parsed TrueType or OpenType font. Cloning shares the parsed data.
+///
+/// Measurement and [`Scene::text`](crate::Scene::text) use the same per-character
+/// advances, without kerning or ligature substitution. The renderer rasterizes glyphs
+/// once it knows the camera scale and the display's pixels per point.
 #[derive(Clone)]
 pub struct Font(Arc<Face>);
 
@@ -123,8 +127,9 @@ impl Font {
         self.0.line_height * size
     }
 
-    /// Splits `text` at white space so each line fits `width`. Line breaks in the text are kept.
-    /// A word that is longer than `width` gets a line of its own.
+    /// Yields slices of `text` wrapped at whitespace. A word wider than `width` stays whole.
+    /// Explicit line breaks preserve interior blank lines. Trailing whitespace and the
+    /// spaces at a wrap point are omitted. Use [`Self::line_height`] to space the baselines.
     pub fn wrap<'t>(
         &'t self,
         text: &'t str,

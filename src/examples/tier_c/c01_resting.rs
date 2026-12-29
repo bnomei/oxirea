@@ -34,9 +34,10 @@
 //! ```
 //!
 //! [`Flow::Wait`](crate::Flow::Wait) waits for input, a window change or a
-//! [`Waker`](crate::Waker). A worker thread can use a waker to request a frame, then pass its
-//! result through an application-owned channel. Waiting avoids running the frame closure
-//! continuously. Independently, the renderer skips unchanged output, as the `painted`
-//! assertions demonstrate; the closure still runs when a frame is requested.
+//! [`Waker`](crate::Waker). Send the worker's result through a channel **before** calling
+//! [`Waker::wake`](crate::Waker::wake) so the next frame can read it.
+//!
+//! Waiting pauses callbacks. Skipping a repaint is separate: the `painted` assertions show
+//! that a callback can run without changing the picture.
 //!
 //! **Next:** [`c02_order`](super::c02_order).

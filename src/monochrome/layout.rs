@@ -36,6 +36,9 @@ impl Bitmap {
     /// Draws `src` into logical `[x,y,width,height]` with fixed pixel borders
     /// `[left,top,right,bottom]`. Interior spans stretch with nearest sampling;
     /// each destination pixel is visited once, including where two borders meet.
+    /// Clipping preserves the stretch computed for the full rectangle. Transparent
+    /// source pixels leave the destination unchanged.
+    ///
     /// For undersized targets the left/top borders take priority, then the
     /// outermost right/bottom pixels. Invalid borders (negative or leaving no
     /// source center) and nonpositive destination dimensions draw nothing.
@@ -68,10 +71,10 @@ impl Bitmap {
         });
     }
 
-    /// Draws cells with their top-left grid origin at logical `at`, cropped to
-    /// logical `visible = [x,y,width,height]` and the target before visiting
-    /// cells. Boundary cells are cropped, not shifted. The drawing clip, stencil,
-    /// source mask and mode apply. Zero tile dimensions or columns draw nothing.
+    /// Places the grid's top left at `at`. Both `at` and `visible = [x,y,width,height]`
+    /// use logical pixels, not cell indices. Only cells intersecting both `visible`
+    /// and the target are visited. Boundary cells are cropped, not shifted. The drawing
+    /// clip, stencil, source mask and mode apply. Zero tile dimensions or columns draw nothing.
     pub fn draw_tile_grid(
         &mut self,
         grid: TileGrid<'_>,

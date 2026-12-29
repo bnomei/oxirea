@@ -36,7 +36,7 @@ pub struct Shape {
     pub color: Color,
     /// Inset border width. For [`Form::Arc`], this sets the thickness of the ring.
     pub border: f32,
-    /// Color of the border.
+    /// Color of the inset border. Rings and arcs use [`Self::color`] for the whole stroke.
     pub border_color: Color,
     /// Position and rotation pivot as a fraction of `size`. The default is the center.
     pub anchor: Vec2,
@@ -117,7 +117,9 @@ impl Shape {
         Self::arc(radius, width, 0.0..1.0, color)
     }
 
-    /// Part of a ring, for dials and progress. `0.0..0.25` runs from twelve to three o'clock.
+    /// Sweeps clockwise in turns from twelve o'clock. Use `0.0..0.25` for the first
+    /// quarter or `0.75..1.25` to cross twelve. The sweep is `end - start` clamped
+    /// to one turn, so a decreasing range does not wrap.
     #[inline]
     pub fn arc(radius: f32, width: f32, turns: Range<f32>, color: Color) -> Self {
         let form = Form::Arc {
@@ -139,7 +141,8 @@ impl Shape {
         self
     }
 
-    /// Adds a border inside the outline.
+    /// Adds a border inside the outline. For rings and arcs this changes the stroke
+    /// width only; the stroke keeps its original color.
     #[inline]
     pub fn with_border(self, width: f32, color: Color) -> Self {
         Self {
@@ -158,7 +161,7 @@ impl Shape {
         }
     }
 
-    /// Turns the shape clockwise around its anchor.
+    /// Rotates the shape clockwise in radians around its anchor.
     #[inline]
     pub fn with_angle(self, angle: f32) -> Self {
         Self { angle, ..self }

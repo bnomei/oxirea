@@ -8,7 +8,7 @@ use crate::{
 };
 use glam::Vec2;
 
-/// Movement threshold in points for starting a drag.
+/// Release margin and drag threshold in window points.
 const SLOP: f32 = 8.0;
 /// Seconds until a still finger counts as holding.
 const HOLD: f64 = 0.5;
@@ -22,7 +22,8 @@ pub struct Gesture<Z> {
     pub kind: GestureKind,
     /// Pointer position in window points.
     pub at: Vec2,
-    /// The topmost zone under `at`, such as the slot an item is dropped on.
+    /// The topmost zone under `at` when the gesture was reported, such as a drop target.
+    /// Later draws do not change pending gestures.
     pub over: Option<Z>,
     /// Identifies the contact, including simultaneous touches on the same zone.
     pub pointer: PointerId,
@@ -30,32 +31,39 @@ pub struct Gesture<Z> {
 
 /// A gesture transition. Every [`GestureKind::Press`] is followed by exactly one
 /// `Tap`, `Drop` or `Cancel`.
+///
+/// The press must hit the zone itself. For release, the original bounds expand by eight
+/// window points on each side. Leaving this area on a tap zone rules out a new hold, but
+/// returning still allows a tap.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum GestureKind {
-    /// The finger went down.
+    /// The finger or primary mouse button went down on a zone.
     Press,
-    /// It lifted on the zone without a drag or hold.
+    /// The pointer lifted within the release area without a drag or hold.
     Tap,
-    /// It rested on the zone for half a second.
+    /// The contact was still active after half a second without dragging or straying.
+    /// Reported once per contact.
     Hold,
-    /// It moved by this distance since the previous `Drag`. Together they add up to the whole
-    /// movement. Only drag zones report it.
+    /// Movement in window points on a drag zone. The first delta includes all movement
+    /// from the press once the distance exceeds eight points. Later deltas start at the
+    /// last reported position, including any final movement on release.
     Drag(Vec2),
-    /// It lifted after a drag or a hold.
+    /// The pointer lifted anywhere after a drag, or within the release area after a hold.
     Drop,
-    /// The contact ended outside a tap zone or was cancelled by the system. Undo the
-    /// effects of the press.
+    /// The contact was interrupted or ended outside the release area without dragging.
+    /// Undo the effects of the press.
     Cancel,
 }
 
 /// Interaction values for a zone's visual feedback. All zero for an inactive zone.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Feel {
-    /// One while the mouse or a finger is on the zone.
+    /// One while the mouse is over the zone or a contact that began there is active.
     pub hover: f32,
-    /// One while letting go would tap.
+    /// One while a contact stays within the release area, or throughout contact on a drag
+    /// zone. This can be one even when releasing would not tap.
     pub press: f32,
-    /// Runs from zero to one until the touch becomes a hold.
+    /// Progress toward a hold, from zero to one. Dragging or straying resets it to zero.
     pub hold: f32,
 }
 
@@ -135,8 +143,9 @@ impl<Z> Default for Touch<Z> {
 impl<Z: Copy + PartialEq> Touch<Z> {
     /// Draws `scene` and registers its zones for the next [`Touch::update`].
     ///
-    /// The camera maps zone bounds to window points and clips them to its viewport. Multiple
-    /// calls between updates accumulate zones; the last matching zone wins a new press.
+    /// The camera maps zone bounds to window points and clips them to its viewport. Later
+    /// draws between updates take precedence over earlier ones. Within a draw, group order
+    /// decides which zone is on top, with later zones winning ties.
     pub fn draw(&mut self, window: &mut Canvas<'_>, scene: &Scene<Z>, camera: Camera) {
         if std::mem::take(&mut self.read) {
             self.shown.clear();
@@ -163,6 +172,9 @@ impl<Z: Copy + PartialEq> Touch<Z> {
     }
 
     /// Processes one frame of events and advances hold detection using [`Time::elapsed`].
+    ///
+    /// Holds are checked after all events. A release in this update ends the contact before
+    /// it can trigger a new hold, even if half a second has passed since the press.
     ///
     /// Without a [`Touch::draw`] since the last update, new presses cannot hit a zone.
     /// Existing contacts still receive events. Pending gestures survive updates until
@@ -302,8 +314,9 @@ impl<Z: Copy + PartialEq> Touch<Z> {
             .any(|gesture| gesture.zone == zone && gesture.kind == GestureKind::Tap)
     }
 
-    /// Whether a finger was on `zone` at any time since the last [`Touch::consume`], even if it
-    /// came and went within one frame.
+    /// Whether a contact that began on `zone` was active at any time since the last
+    /// [`Touch::consume`]. This includes contacts carried over from the previous step and
+    /// presses that ended in the same frame, but not drags that began on another zone.
     pub fn touched(&self, zone: Z) -> bool {
         self.touched.contains(&zone)
     }
@@ -316,18 +329,19 @@ impl<Z: Copy + PartialEq> Touch<Z> {
             .any(|contact| contact.zone == zone && !contact.fresh && contact.still())
     }
 
-    /// Whether `key` went down since the last [`Touch::consume`], regardless of how many
-    /// frames or simulation steps have run.
+    /// Whether a non-repeating key-down event for `key` arrived since the last
+    /// [`Touch::consume`]. A later release does not erase it.
     pub fn pressed(&self, key: Key) -> bool {
         self.keys.contains(&key)
     }
 
-    /// The topmost zone under the mouse.
+    /// The topmost zone under the mouse at the last [`Touch::update`].
     pub fn hovered(&self) -> Option<Z> {
         self.hovered
     }
 
-    /// Interaction values for `zone`'s visual feedback.
+    /// Visual feedback from the oldest active contact on `zone`, or just the mouse hover
+    /// when there is no such contact.
     pub fn feel(&self, zone: Z) -> Feel {
         let Some(contact) = self.contacts.iter().find(|contact| contact.zone == zone) else {
             return Feel {
@@ -347,8 +361,9 @@ impl<Z: Copy + PartialEq> Touch<Z> {
         }
     }
 
-    /// Whether this update produced a gesture or a contact is still active. Continue updates
-    /// and drawing while true to detect holds and animate pressed zones.
+    /// Whether the last update produced a gesture or a contact is still active. Continue
+    /// updates and drawing while true to detect holds and animate pressed zones. Pending
+    /// gestures from earlier updates alone do not keep this true.
     pub fn moving(&self) -> bool {
         self.stirred || !self.contacts.is_empty()
     }

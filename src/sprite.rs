@@ -3,7 +3,10 @@
 use crate::{Color, Palette, Rect, Region};
 use glam::Vec2;
 
-/// Names an effect compiled by [`Graphics::load_effect`](crate::Graphics::load_effect).
+/// A shader handle local to the graphics context that loaded it.
+/// Call [`Graphics::load_effect`](crate::Graphics::load_effect) separately in each game
+/// or test stage. Reusing the handle across contexts can select an unrelated shader
+/// or panic during rendering.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Effect(pub(crate) u32);
 
@@ -11,7 +14,7 @@ pub struct Effect(pub(crate) u32);
 /// [`Scene::sprite`](crate::Scene::sprite).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Sprite {
-    /// Source rectangle in an atlas or render target.
+    /// Source rectangle in an atlas, render target or dynamic texture.
     pub region: Region,
     /// Width and height in scene units before rotation.
     pub size: Vec2,
@@ -64,7 +67,7 @@ impl Sprite {
         Self { anchor, ..self }
     }
 
-    /// Turns the sprite clockwise around its anchor.
+    /// Rotates the sprite clockwise in radians around its anchor.
     #[must_use]
     #[inline]
     pub fn with_angle(self, angle: f32) -> Self {
@@ -91,10 +94,13 @@ impl Sprite {
         }
     }
 
-    /// Runs `effect` on every pixel.
+    /// Applies a [shader](crate::Graphics::load_effect) to this sprite before tinting.
+    /// `picture(uv)` samples only the source region and `size` gives its dimensions
+    /// in texels, even when the sprite is stretched.
     ///
-    /// Pass whatever changes, such as time, in `params`. A frame that records the same values
-    /// again is not painted again.
+    /// Pass changing values such as time in `params`. The scene copies them when you
+    /// record the sprite. To animate a whole view, use
+    /// [`Camera::with_effect`](crate::Camera::with_effect).
     #[must_use]
     #[inline]
     pub fn with_effect(self, effect: Effect, params: [f32; 4]) -> Self {
@@ -137,13 +143,13 @@ pub struct Group {
     pub scale: f32,
     /// The point that stays in place while scaling.
     pub around: Vec2,
-    /// Multiplies every alpha.
+    /// Multiplies each item's alpha by a factor clamped to `0.0..=1.0`. Zones stay active.
     pub opacity: f32,
     /// Hides everything outside, zones included. Does not move with `offset` or `scale`, so a
     /// list scrolls behind it.
     pub clip: Option<Rect>,
-    /// Higher orders draw and touch above lower ones and above earlier recordings beside the
-    /// group. Orders inside a group never mix with orders outside.
+    /// Higher orders draw above lower ones and win overlapping presses. Ungrouped items
+    /// have order zero. Ties keep recording order, and nested orders stay within the group.
     pub order: i32,
 }
 

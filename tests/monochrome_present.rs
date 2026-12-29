@@ -1,5 +1,8 @@
 #![cfg(feature = "testkit")]
 
+//! Offscreen frames check how packed bits map to physical pixels after fitting,
+//! transforms and palette changes. Edits to row padding alone must not trigger a repaint.
+
 use oxirea::{
     monochrome::{
         Bitmap, Display, DisplayConfig, FramePresenter, LcdColor, PixelFit, PresentationTransform,

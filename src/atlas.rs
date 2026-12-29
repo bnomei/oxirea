@@ -70,8 +70,8 @@ impl Region {
         Self { area, ..self }
     }
 
-    /// Frame `index` of a strip or grid of equal cells, counted row by row. Empty past the last
-    /// cell.
+    /// Selects a zero-based frame from a sprite sheet, left to right and then top to bottom.
+    /// Only whole cells count. A zero cell dimension or an out-of-range index draws nothing.
     #[must_use]
     #[inline]
     pub fn cell(self, width: u16, height: u16, index: u16) -> Self {
@@ -228,8 +228,10 @@ impl AtlasBuilder {
         Ok(region)
     }
 
-    /// Imports top-first slot numbers and optional 8-bit alpha, one byte of each per pixel.
-    /// Slots may start with identical colors. Edit those by slot, not by RGB key.
+    /// Imports one zero-based palette index per pixel, top row first. `coverage` supplies
+    /// a separate alpha byte per pixel, or `None` for a fully opaque image.
+    /// Use [`Graphics::create_indexed_palette`](crate::Graphics::create_indexed_palette)
+    /// with the same slot order to edit repeated colors independently.
     ///
     /// # Examples
     ///
@@ -254,7 +256,9 @@ impl AtlasBuilder {
     /// ```
     ///
     /// # Errors
-    /// As for [`Self::add`], or if the dimensions, lengths, indices or colors are invalid.
+    /// As for [`Self::add`]. Both dimensions must be positive and each supplied plane must
+    /// contain `width * height` bytes. Every index must select one of 1–256 opaque colors
+    /// in `originals`, even for a transparent pixel.
     pub fn add_indexed(
         &mut self,
         width: u32,
@@ -385,7 +389,8 @@ impl fmt::Display for AtlasError {
 
 impl std::error::Error for AtlasError {}
 
-/// Premultiplied pixels and a skyline tracking occupied space.
+/// Atlas storage and a skyline tracking occupied space. A page can mix premultiplied
+/// RGBA with `[slot, coverage, 255, 0]` markers decoded by `gpu/palette.glsl`.
 pub(crate) struct Page {
     pub(crate) pixels: Vec<u8>,
     /// Right and bottom edge of everything placed.

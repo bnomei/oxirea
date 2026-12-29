@@ -32,7 +32,8 @@ type Object<T> = Retained<ProtocolObject<T>>;
 type Commands = Object<dyn MTLCommandBuffer>;
 type Texture = Object<dyn MTLTexture>;
 
-/// Maximum number of submissions in flight.
+/// Number of render streams that can be in flight. Uploads and initial target clears
+/// use separate command buffers.
 const AHEAD: usize = 3;
 
 /// GLSL type aliases and function overloads for shared shaders and effects.
@@ -63,6 +64,8 @@ struct OxiPixel {
 };
 ";
 
+// Packed fields must match the Rust `Instance` and `Vertex` strides. The vertex functions
+// read the stream directly, without a Metal vertex descriptor to translate its layout.
 const VERTEX: &str = "
 struct OxiInstance {
     packed_float4 place; packed_ushort4 raw; float angle; packed_uchar4 tint; uint paint;
@@ -168,7 +171,9 @@ struct Slot {
     upload: Option<(Object<dyn MTLBuffer>, Commands)>,
 }
 
-/// Memory for one submission's instances and vertices, reused once the GPU is done with it.
+/// Shared storage for one submission's instances, effect parameters and vertices.
+/// Passes append disjoint ranges. On the next trip around the ring, `begin` waits for
+/// this stream's command buffer before letting the CPU overwrite those ranges.
 #[derive(Default)]
 struct Stream {
     buffer: Option<Object<dyn MTLBuffer>>,
@@ -176,6 +181,8 @@ struct Stream {
     commands: Option<Commands>,
 }
 
+/// One queue orders uploads, render passes and readback. Its default command buffers retain
+/// their resources through completion, even if a texture slot or stream buffer is replaced.
 pub(crate) struct Metal {
     device: Object<dyn MTLDevice>,
     queue: Object<dyn MTLCommandQueue>,
@@ -189,11 +196,12 @@ pub(crate) struct Metal {
     nearest: Object<dyn MTLSamplerState>,
     linear: Object<dyn MTLSamplerState>,
     textures: Vec<Option<Slot>>,
-    /// Fallback texture when no picture is bound.
+    /// Fallback for unbound picture and palette arguments.
     nothing: Texture,
     glyphs: Texture,
     streams: [Stream; AHEAD],
     current: usize,
+    /// Acquired only for a window pass and held until `end` arranges presentation.
     drawable: Option<Object<dyn CAMetalDrawable>>,
 }
 
@@ -327,7 +335,7 @@ impl Metal {
             .as_ref()
             .map_or(0, |buffer| buffer.length());
         if room < used + total {
-            // Passes already recorded keep the old buffer alive.
+            // A pass never spans buffers. Earlier passes keep their original offsets.
             let larger = self.buffer((used + total).next_power_of_two().max(1 << 16))?;
             let stream = &mut self.streams[self.current];
             (stream.buffer, stream.used) = (Some(larger), 0);
@@ -554,7 +562,6 @@ impl Backend for Metal {
     }
 
     fn destroy_texture(&mut self, slot: TextureSlot) {
-        // Command buffers hold on to the textures they use.
         self.textures[slot as usize] = None;
     }
 
@@ -710,6 +717,8 @@ impl Backend for Metal {
                 .blitCommandEncoder()
                 .ok_or_else(|| lacking("encoder"))?;
             let mut pixels = vec![0; total];
+            // SAFETY: Both allocations hold the full target. Wait for the blit to finish
+            // before reading the shared buffer into the separate CPU allocation.
             unsafe {
                 blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                     from, 0, 0, origin(0, 0), size(width, height), &buffer, 0, row, total,
@@ -723,6 +732,7 @@ impl Backend for Metal {
                 let texels = buffer.contents().cast::<u8>().as_ptr();
                 ptr::copy_nonoverlapping(texels, pixels.as_mut_ptr(), total);
             }
+            // Targets match the window's BGRA format; readback promises premultiplied RGBA.
             for pixel in pixels.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
             }

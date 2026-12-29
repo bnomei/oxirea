@@ -5,7 +5,7 @@ use oxirea::testkit::Stage;
 use oxirea::GraphicsError;
 use std::time::Duration;
 
-/// Shows one square through a cached target. `inner` colors the target, `outer` the window.
+/// Shows one square through a cached target. `inner` colors the target, `clear` the window.
 struct Cached {
     target: Target,
     inner: Scene,
@@ -274,6 +274,7 @@ fn a_suspended_game_saves_but_neither_paints_nor_continues() {
     stage.send(Event::Suspended);
     assert_eq!(stage.frame(0.0, &mut game), Flow::Wait);
     assert!(!stage.painted());
+    // A stage can force a callback that the windowed host would defer until resume.
     stage.send(Event::Pasted(None));
     assert_eq!(stage.frame(0.0, &mut game), Flow::Wait);
     assert!(!stage.painted(), "nothing but its return ends a suspension");

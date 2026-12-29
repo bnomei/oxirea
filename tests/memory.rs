@@ -7,7 +7,7 @@
 use oxirea::prelude::*;
 use oxirea::{testkit::Stage, GraphicsError};
 
-/// Lets this process take only `spare` more bytes of address space.
+/// Limits extra address space to `spare` bytes, assuming 4 KiB pages in `/proc/self/statm`.
 fn limit_memory(spare: u64) {
     let pages = std::fs::read_to_string("/proc/self/statm").unwrap();
     let pages: u64 = pages.split(' ').next().unwrap().parse().unwrap();
@@ -24,7 +24,7 @@ fn limit_memory(spare: u64) {
 fn a_picture_without_memory_is_an_error_the_game_survives() {
     let mut stage = Stage::new(8.0, 8.0).unwrap();
     limit_memory(256 << 20);
-    // One gigabyte.
+    // The driver must support this size so the 1 GiB RGBA target fails at allocation.
     let result = stage.graphics().create_target(16384, 16384, Filter::Linear);
     assert!(
         matches!(result, Err(GraphicsError::Driver(_))),

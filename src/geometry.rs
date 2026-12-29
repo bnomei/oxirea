@@ -217,7 +217,8 @@ impl Camera {
         }
     }
 
-    /// Shows all of `world` as large as possible in the middle of `area`, without stretching it.
+    /// Centers the largest view of `world` that fits in `area` without stretching.
+    /// Use positive world dimensions. Any leftover bars lie outside the viewport.
     pub fn fit(world: Rect, area: Rect) -> Self {
         let scale = (area.size() / world.size()).min_element();
         Self::new(world, Rect::centered(area.center(), world.size() * scale))
@@ -225,6 +226,8 @@ impl Camera {
 
     /// Converts a canvas position, such as a pointer, to world coordinates.
     ///
+    /// Positions outside the viewport map beyond the world edges. Check
+    /// `camera.viewport.contains(point)` first to ignore taps in letterbox bars.
     /// Every position maps to the world's origin while the viewport is empty, as in a
     /// minimized window.
     #[inline]
@@ -236,7 +239,8 @@ impl Camera {
         self.world.origin() + unit * self.world.size()
     }
 
-    /// Converts a world position to canvas coordinates.
+    /// Converts a world position to window points or target pixels without clipping.
+    /// Both world dimensions must be nonzero for a finite result.
     #[inline]
     pub fn to_canvas(&self, point: impl Into<Vec2>) -> Vec2 {
         let unit = (point.into() - self.world.origin()) / self.world.size();

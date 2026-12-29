@@ -6,11 +6,13 @@ use std::fmt::Alignment;
 
 impl Bitmap {
     /// Copies MSB-first color and optional opacity planes into word-aligned rows.
-    /// Each input plane contains exactly `stride * height` bytes, including any
-    /// padding after the last row. Both planes use the same stride in bytes.
-    /// `one` selects the color represented by a set source bit (black for ink
-    /// stamps, white for display data). Set opacity bits draw even when the
-    /// source color is white. Returns `None` for invalid sizes, stride or ink.
+    /// Each plane must contain exactly `stride * height` bytes. The input stride
+    /// must be at least `width.div_ceil(8)`; extra bytes on each row are skipped.
+    /// `one` selects the color of a set bit: black for ink stamps or white for
+    /// display data. Set mask bits are opaque regardless of color.
+    ///
+    /// Returns `None` for zero dimensions, dimensions above `i32::MAX`, invalid
+    /// stride or plane lengths, or ink other than black or white.
     ///
     /// # Examples
     ///
@@ -77,8 +79,10 @@ impl Bitmap {
     }
 }
 
-/// A game-supplied strike: one masked bitmap and horizontal advance per glyph.
-/// It does not load, embed, or substitute a handheld system font.
+/// A game-supplied strike: one bitmap and horizontal advance per glyph.
+/// Layout uses advances in logical pixels, not the bounds of the ink. Missing
+/// glyphs neither advance the pen nor interrupt kerning between known glyphs.
+/// There is no system font fallback.
 pub struct BitmapFont {
     height: i32,
     glyphs: BTreeMap<char, (Bitmap, i32)>,

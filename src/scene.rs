@@ -92,17 +92,18 @@ impl<Z> Scene<Z> {
         self.zones.clear();
     }
 
-    /// Number of sprites, shapes, letters and quads recorded.
+    /// Counts recorded drawing items before clipping or batching. Each inked glyph
+    /// and each quad of a joined stroke counts separately. Zones do not count.
     pub fn len(&self) -> usize {
         self.tape.instances.len() + self.tape.vertices.len() / 4
     }
 
-    /// Whether nothing visible is recorded.
+    /// Whether the scene has no drawing items. A scene with only touch zones is empty.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Shows a picture at a position.
+    /// Places the sprite's anchor at `at` in scene units. An empty region records nothing.
     // Inlining avoids wide loads from a sprite passed on the stack in smaller writes.
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -112,8 +113,7 @@ impl<Z> Scene<Z> {
         }
     }
 
-    /// Any [`Shape`]: circles, ellipses, polygons, rings, arcs and turned rectangles, filled or
-    /// with a border.
+    /// Places a [`Shape`] at its anchor, centered on `at` by default.
     #[inline]
     pub fn shape(&mut self, at: impl Into<Vec2>, shape: Shape) {
         self.tape.shape(shape.instance(at.into()));
@@ -133,8 +133,8 @@ impl<Z> Scene<Z> {
         self.tape.shape(line(from.into(), to.into(), width, color));
     }
 
-    /// Straight strokes through `points` with joined corners. Closes when the last point equals
-    /// the first.
+    /// Joins straight segments through `points`, beveling sharp turns. Consecutive
+    /// duplicates are ignored. Repeat the first point at the end to close the path.
     pub fn stroke(&mut self, points: &[Vec2], width: f32, color: Color) {
         // The exact bits, so thin strokes keep their width in tiny scene units.
         let bits = (width * 0.5 * self.tape.place.scale).to_bits();
@@ -191,7 +191,9 @@ impl<Z> Scene<Z> {
         });
     }
 
-    /// One line of text, starting at `baseline`. Control characters are skipped.
+    /// Records one line from the left end of `baseline` in scene units. Control
+    /// characters, including newlines, are skipped. The scene keeps the font and
+    /// glyph positions, so the source string can be dropped immediately.
     ///
     /// Use [`Font::measure`] to align it and [`Font::wrap`] to break it into lines.
     pub fn text(
@@ -210,8 +212,9 @@ impl<Z> Scene<Z> {
         self.mark(zone, rect, false);
     }
 
-    /// Registers a draggable zone. Once movement exceeds the drag threshold, returning to
-    /// the starting point does not restore tap recognition.
+    /// Registers a draggable zone. Moving more than eight window points from the
+    /// press starts a drag, regardless of camera scale. Returning to the starting
+    /// point does not restore tap recognition.
     pub fn drag_zone(&mut self, zone: Z, rect: Rect) {
         self.mark(zone, rect, true);
     }
@@ -234,8 +237,9 @@ impl<Z> Scene<Z> {
         });
     }
 
-    /// Records inside a [`Group`], which moves, scales, fades, clips or reorders it as a whole.
-    /// Pictures and zones change together. Returns what `record` returns.
+    /// Records pictures and zones under the same transform, clip and draw order.
+    /// Opacity affects pictures only: even a fully faded group can receive touches.
+    /// Returns what `record` returns.
     ///
     /// Groups nest: an inner group is placed, faded and clipped by the outer one as well.
     #[allow(clippy::inline_always)]

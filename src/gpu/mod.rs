@@ -35,7 +35,7 @@ pub(crate) struct Instance {
     pub angle: f32,
     /// Straight-alpha color.
     pub color: [u8; 4],
-    /// A `paint` constant in the low bits, then its flag, then a page or side count.
+    /// Packed kind, flags and extra data. See [`paint`].
     pub paint: u32,
 }
 
@@ -55,7 +55,8 @@ pub(crate) struct Vertex {
     pub paint: u32,
 }
 
-/// Values of the low four bits of `paint`. `shared.glsl` repeats them.
+/// Shader layout of `paint`: kind in bits 0–3, flags in 4–7 and extra data from bit 8.
+/// Keep the masks in `shared.glsl` and `palette.glsl` in sync with these values.
 pub(crate) mod paint {
     pub(crate) const PICTURE: u32 = 0;
     pub(crate) const GLYPH: u32 = 1;
@@ -68,10 +69,11 @@ pub(crate) mod paint {
     pub(crate) const ARC: u32 = 8;
     /// Hard outer edges, so rectangles that touch show no seam.
     pub(crate) const CRISP: u32 = 1 << 4;
-    /// Resolve marked texels from a color table, optionally before interpolation.
+    /// Resolve marked texels from a color table.
     pub(crate) const INDEXED: u32 = 1 << 5;
+    /// Interpolate resolved colors, never the palette indices themselves.
     pub(crate) const LINEAR: u32 = 1 << 6;
-    /// Shift for the page of a picture or the sides of a polygon.
+    /// Shift for a picture's page, a polygon's side count or a stroke vertex's side.
     pub(crate) const EXTRA: u32 = 8;
 }
 
@@ -85,11 +87,12 @@ pub(crate) type EffectSlot = u32;
 pub enum Filter {
     /// Use the nearest texel to preserve hard pixel edges.
     Nearest,
-    /// Interpolate between neighboring texels for smooth scaling.
+    /// Interpolate neighboring colors for smooth scaling. Indexed pictures resolve each
+    /// texel through the palette before interpolation.
     Linear,
 }
 
-/// Premultiplied RGBA8 pages of one size.
+/// Shared dimensions and sampling mode for the layers of one texture.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TextureDesc {
     pub width: u32,
@@ -98,6 +101,8 @@ pub(crate) struct TextureDesc {
     pub filter: Filter,
 }
 
+/// Destination of one render pass. A texture attachment must be a live target and
+/// cannot also be sampled by that pass.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Attachment {
     Window,
@@ -115,7 +120,8 @@ pub(crate) enum Kind {
     Quads,
 }
 
-/// A texture as it looked when a batch was recorded.
+/// A slot and its content version for comparing recordings, not a snapshot of the pixels.
+/// `Graphics` refreshes versions before comparison so cached geometry sees later edits.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TextureUse {
     pub slot: TextureSlot,
@@ -319,19 +325,24 @@ pub(crate) struct GlyphPage<'a> {
     /// Edge of the square page.
     pub size: u32,
     pub pixels: &'a [u8],
-    /// Areas `[left, top, width, height]` filled since the last upload.
+    /// Nonempty, in-bounds areas `[left, top, width, height]` filled since the last upload.
     pub parts: &'a [[u32; 4]],
     /// Replace the GPU page before uploading. Only regions uploaded since replacement are sampled.
     pub new: bool,
 }
 
 /// Paints recordings with one graphics API.
+///
+/// `Graphics` calls `begin` only for the first pass that needs painting and pairs it with
+/// `end` even if a pass fails. Later passes may sample earlier targets in the same submission.
+/// `end` need not wait for the GPU, so the backend must keep submitted resources alive.
 pub(crate) trait Backend {
     /// Longest texture edge in pixels.
     fn max_texture_size(&self) -> u32;
 
-    /// Allocates a free slot and uploads RGBA8 pages (colors, indices or palette data).
-    /// Rows have `stride` pixels. Short pages leave the tail transparent.
+    /// Uploads RGBA8 pages (premultiplied colors, indices or palette data) into a free slot.
+    /// Each page contains whole rows of `stride` pixels, at least `desc.width` per row.
+    /// Atlas pages can end early; only uploaded rows may be sampled.
     fn create_pictures(
         &mut self,
         slot: TextureSlot,
@@ -375,7 +386,7 @@ pub(crate) trait Backend {
     /// Submits all passes and presents the window if it was painted.
     fn end(&mut self);
 
-    /// Waits until everything submitted is painted.
+    /// Waits for the last rendering submission to complete.
     #[cfg(any(feature = "testkit", target_os = "macos"))]
     fn finish(&mut self);
 

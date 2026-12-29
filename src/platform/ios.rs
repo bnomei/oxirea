@@ -30,11 +30,15 @@ thread_local! {
     static CONNECTION: RefCell<Option<Connection>> = const { RefCell::new(None) };
 }
 
+/// The one scene currently hosting the persistent game view. Compare delegate identity
+/// so callbacks from a disconnected or ignored scene cannot suspend or detach its successor.
 struct Connection {
     delegate: Retained<SceneDelegate>,
     window: Retained<UIWindow>,
 }
 
+/// Hands the main thread to UIKit. Startup waits for a window and a nonzero view width.
+/// Reconnecting creates a new window without restarting the game.
 pub(crate) fn run(_: Config, start: Box<Start>) -> Result<(), RunError> {
     let mtm = MainThreadMarker::new()
         .ok_or_else(|| RunError::System(String::from("`run` belongs on the main thread")))?;

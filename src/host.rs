@@ -29,7 +29,8 @@ pub struct Config {
 }
 
 impl Config {
-    /// A window with this title and size in points. iOS fills the screen instead.
+    /// A window with this title and size in points, with each dimension at least one point.
+    /// iOS fills the screen instead.
     pub fn new(title: &str, width: u32, height: u32) -> Self {
         Self {
             title: title.to_owned(),
@@ -62,6 +63,9 @@ impl Config {
 /// Scheduling is independent of repainting. An incomplete render can require another frame
 /// even when the game requests a wait. A close request overrides the callback's return value
 /// unless the game calls [`Host::keep_open`].
+///
+/// While suspended, the host waits for [`Event::Resumed`] or [`Event::CloseRequested`].
+/// Other events stay queued and a wake-up alone cannot resume the game.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Flow {
     /// Request a callback at the next display refresh.
@@ -113,7 +117,8 @@ impl Waker {
         Self(Arc::new(wake))
     }
 
-    /// Requests a frame soon. Safe to call while frames are already being drawn.
+    /// Requests a frame even if the current callback is still running. Several wake-ups
+    /// can share a single frame.
     pub fn wake(&self) {
         (self.0)();
     }
@@ -128,11 +133,12 @@ impl fmt::Debug for Waker {
 /// Simulation delta and elapsed time, in seconds. Both start at zero.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Time {
-    /// Time since the last callback, capped at 0.1 seconds during continuous updates and
-    /// 1/60 second after waiting or suspension. Use this to advance animations.
+    /// Time since the last callback, capped at 0.1 seconds during continuous updates.
+    /// The first step after a wait or suspension is capped at 1/60 second instead.
+    /// Use this to advance animations.
     pub delta: f32,
-    /// Time since the first frame, including waits. On resume, only the capped delta counts
-    /// toward elapsed time for the suspended interval.
+    /// Time since the first frame, including the full duration of stalls and waits, not
+    /// the sum of the capped steps. Only the capped step counts for a suspended interval.
     pub elapsed: f64,
 }
 
@@ -145,7 +151,7 @@ pub struct Screen {
     pub scale: f32,
     /// The part in points that no notch, corner or system bar covers.
     pub safe_area: Rect,
-    /// Whether the window receives keys.
+    /// Whether the window receives keys after this frame's focus changes.
     pub focused: bool,
 }
 
@@ -183,7 +189,10 @@ pub struct Frame<'a> {
     pub host: &'a mut Host,
 }
 
-/// Requests to the system. They take effect after the frame.
+/// Requests to the system, applied after the frame callback returns.
+///
+/// Within a frame the last copy and resize requests win. Repeated paste requests count
+/// as one, and the host handles the copy before the paste regardless of call order.
 #[derive(Debug)]
 pub struct Host {
     waker: Waker,
@@ -211,7 +220,8 @@ impl Host {
         self.waker.clone()
     }
 
-    /// Refuses the [`Event::CloseRequested`] of this frame.
+    /// Refuses this frame's [`Event::CloseRequested`] without overriding an explicit
+    /// [`Flow::Exit`]. A later close request needs its own refusal.
     pub fn keep_open(&mut self) {
         self.keep_open = true;
     }
@@ -226,14 +236,15 @@ impl Host {
         self.paste = true;
     }
 
-    /// Requests this window content size in points. The system may ignore the request;
-    /// iOS always ignores it.
+    /// Requests a content size of at least one point per dimension. Check [`Screen::size`]
+    /// in later frames for the actual size. The system may ignore the request; iOS always does.
     pub fn resize(&mut self, width: f32, height: f32) {
         self.resize = Some(Vec2::new(width, height).max(Vec2::ONE));
     }
 
     /// Returns the host's `NSView` on macOS, `UIView` on iOS, or X11 window ID on Linux.
-    /// The host retains ownership. A headless test stage returns null.
+    /// The host retains ownership. The X11 ID is an integer, not a pointer to dereference.
+    /// A headless test stage returns null.
     pub fn native_view(&self) -> *mut c_void {
         self.view
     }
@@ -243,7 +254,7 @@ impl Host {
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum RunError {
-    /// The system offers no window or no usable GPU.
+    /// The platform could not start the window, graphics backend or event loop.
     System(String),
     /// The game's own start failed.
     Start(StartError),
@@ -276,14 +287,15 @@ impl Error for RunError {
 /// `start` loads what the game needs and returns the closure that draws each frame. Call `run`
 /// from the main thread.
 ///
-/// On iOS it never returns, and a failure ends the app with its message in the crash log. On
-/// macOS the process also ends without returning when the user logs out or quits from the Dock.
-/// Both arrive as [`Event::Suspended`] or [`Event::CloseRequested`] first, so save there.
+/// On iOS, save on [`Event::Suspended`]: once UIKit takes over, `run` never returns and a
+/// failure ends the app with its message in the crash log. On macOS, save on
+/// [`Event::CloseRequested`]: accepting a Dock quit or logout can end the process without
+/// returning from `run`.
 ///
 /// # Errors
 ///
-/// Returns an error when the system has no window or GPU to offer, when `start` fails, or when
-/// drawing fails later on.
+/// On desktop, returns an error if platform setup, `start` or rendering fails. Both Apple
+/// platforms return [`RunError::System`] if called off the main thread.
 ///
 /// # Examples
 ///
@@ -390,8 +402,9 @@ impl Runner {
         self.clock.suspended && !self.events.iter().any(wakes)
     }
 
-    /// Runs one frame at `now` seconds on a clock that never goes back. Returns what comes next
-    /// and whether the window shows a new picture.
+    /// Runs a callback at `now` seconds and returns the scheduling decision and whether
+    /// the renderer painted the window. A forced callback can precede the display link's
+    /// last predicted timestamp, so the clock clamps negative intervals to zero.
     pub(crate) fn frame(
         &mut self,
         now: f64,
@@ -402,6 +415,8 @@ impl Runner {
                 self.screen.focused = *focused;
             }
         }
+        // The last transition decides whether to paint. The clock still measures the
+        // interval just ended, using the suspension state from the previous frame.
         let changed = self.events.iter().rev().find_map(|event| match event {
             Event::Suspended => Some(true),
             Event::Resumed => Some(false),

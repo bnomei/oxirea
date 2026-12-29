@@ -114,9 +114,9 @@ impl Bitmap {
         true
     }
 
-    /// Checks whether any two opaque texels overlap. `other_at` places `other`
-    /// relative to this bitmap's top-left corner; `area` limits the query in the
-    /// same coordinates. Ignores paint, drawing offsets, stencils and row padding.
+    /// Checks whether two opaque pixels overlap inside `area = [x,y,width,height]`.
+    /// `other_at` places the top left of `other`. Both positions use this bitmap's coordinates.
+    /// The test ignores color, draw offsets, clips, stencils and padding.
     pub fn overlaps_mask(&self, other: &Bitmap, other_at: [i32; 2], area: [i32; 4]) -> bool {
         let [dx, dy] = other_at.map(i64::from);
         let [x, y, w, h] = area.map(i64::from);
@@ -159,7 +159,8 @@ impl Bitmap {
         self.set_target_clip_rect([x, y, w, h]);
     }
 
-    /// Restricts drawing to an absolute rectangle, unaffected by the draw offset.
+    /// Replaces the clip with `[x,y,width,height]` in target pixels, ignoring the
+    /// draw offset. A nonpositive width or height makes the clip empty.
     pub fn set_target_clip_rect(&mut self, [x, y, w, h]: [i32; 4]) {
         self.state.clip = Some([x, y, x.saturating_add(w.max(0)), y.saturating_add(h.max(0))]);
     }
@@ -171,12 +172,14 @@ impl Bitmap {
 
     /// Accept writes only at opaque white stencil pixels, anchored at the target's
     /// top left. A tiled stencil repeats; outside an untiled stencil no pixels draw.
-    /// The source bitmap's transparency is still checked independently.
+    /// An empty stencil admits no pixels; `None` removes the stencil. The source
+    /// bitmap's transparency is still checked independently.
     pub fn set_stencil(&mut self, stencil: Option<Arc<Bitmap>>, tiled: bool) {
         self.state.stencil = stencil.map(|s| (s, tiled));
     }
 
-    /// Samples an 8 × 8 tile as ink and coverage; out-of-bounds pixels are transparent.
+    /// Samples an 8 × 8 tile starting at bitmap pixel `(x, y)`. Out-of-bounds
+    /// samples are transparent. The resulting pattern repeats from the target origin.
     pub fn pattern_at(&self, x: i32, y: i32) -> LcdColor {
         let mut rows = [0; 16];
         for j in 0..8 {

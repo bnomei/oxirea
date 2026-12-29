@@ -1,3 +1,6 @@
+//! Nested drawing contexts share the live screen but restore each target's clip,
+//! offset and stencil. Raw plane reads expose which pixels the masks let through.
+
 use oxirea::monochrome::*;
 
 #[test]

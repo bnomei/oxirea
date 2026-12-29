@@ -2,7 +2,8 @@
 
 use super::{Attachment, Backend, BackendError, GlyphPage, Recording, TextureDesc, TextureSlot};
 
-/// Reports successful draws but cannot read back a target.
+/// Accepts uploads and effects without storing pixels or compiling shaders.
+/// Reporting successful draws lets `Stage::painted` track repaint decisions, but readback fails.
 pub(crate) struct Blind;
 
 impl Backend for Blind {

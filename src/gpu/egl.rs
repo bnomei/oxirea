@@ -14,6 +14,8 @@ const PLATFORM_SURFACELESS: egl::Enum = 0x31DD;
 const PLATFORM_X11: egl::Enum = 0x31D5;
 
 /// OpenGL ES 3 context that must stay current on its creating thread.
+/// Construction replaces the thread's current context. `Drop` unbinds it without restoring
+/// the previous one, so use only one renderer at a time per thread, even offscreen.
 pub(crate) struct Context {
     context: egl::Context,
     surface: Option<egl::Surface>,
@@ -44,6 +46,7 @@ fn failed<E: fmt::Display>(what: &str) -> impl Fn(E) -> BackendError + '_ {
 
 impl Context {
     /// Tries Mesa's surfaceless platform, then the default EGL display.
+    /// Either display must support making the context current without a surface.
     #[cfg(feature = "testkit")]
     pub(crate) fn offscreen() -> Result<Self, BackendError> {
         // SAFETY: The surfaceless platform takes no native display.
@@ -56,6 +59,8 @@ impl Context {
         Self::new(&display, None)
     }
 
+    /// Matches EGL's configuration to the existing X11 visual. EGL owns the surface,
+    /// not the native window or its display connection.
     pub(crate) fn window(x11: X11) -> Result<Self, BackendError> {
         // SAFETY: The caller keeps the X11 display open while the context lives.
         let display = |egl: &Egl| unsafe {

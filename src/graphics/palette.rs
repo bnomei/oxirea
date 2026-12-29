@@ -116,7 +116,8 @@ pub struct Palette(pub(crate) TextureId);
 /// rebuilds it on the next draw. Small sRGB palettes (under 16 colors) skip the grid.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum ScreenPalette {
-    /// Replace exact original RGB keys. All other pixels pass through.
+    /// Replace exact original RGB keys. All other pixels pass through. The original
+    /// keys must be unique, even if every displayed slot now has a different color.
     Replace(Palette),
     /// Choose the nearest displayed RGB by squared sRGB byte distance. First slot wins ties.
     Nearest(Palette),
@@ -248,7 +249,9 @@ impl Graphics {
         ))
     }
 
-    /// Creates an independently editable copy, including any swaps and rotations so far.
+    /// Copies the original slot order and current displayed colors, including swaps
+    /// and rotations. Both palettes remain compatible with the same regions and
+    /// can be edited or destroyed independently.
     ///
     /// # Errors
     /// Returns an error for a missing palette or a failed upload.
@@ -264,7 +267,9 @@ impl Graphics {
         Ok(())
     }
 
-    /// Checks a sprite binding without recording a frame.
+    /// Checks a sprite binding after [`Self::load`] without recording a frame.
+    /// Only the original colors and their order matter. Edits to displayed colors
+    /// do not invalidate a binding.
     ///
     /// # Errors
     /// Rejects a missing table, ordinary RGBA region, or different original slot order.
@@ -394,7 +399,8 @@ impl Graphics {
     }
 
     /// Frees the table and disables its screen pass, if any. Sprites still referencing
-    /// it stop drawing on subsequent recordings. Destroying a stale handle does nothing.
+    /// it stop drawing on subsequent recordings. Cameras skip the missing mapping but
+    /// keep their shader effect. Destroying a stale handle does nothing.
     pub fn destroy_palette(&mut self, palette: Palette) {
         if self
             .screen_pass

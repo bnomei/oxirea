@@ -125,14 +125,17 @@ pub struct Monochrome {
 }
 
 impl Monochrome {
-    /// Draws at the current logical size, then presents the result. When dimensions
-    /// change the screen starts black; offscreen contexts and drawing state survive.
-    /// Zero-area windows skip drawing. Fractional points round up to a whole cell.
+    /// Calls `draw` on the retained display, then presents the screen's color plane.
+    /// Pixels persist until the logical size changes, when the screen starts black.
+    /// Offscreen contexts and drawing state survive. Fractional points round up to
+    /// whole cells. If the selected output area is empty, the callback is skipped
+    /// and the canvas starts black without resizing the display.
+    ///
     /// Draw overlays on the returned canvas to keep them outside the display palette.
     ///
     /// # Errors
-    /// Returns an error for unsupported dimensions, an invalid two-slot palette,
-    /// or a failed texture allocation or upload.
+    /// Unsupported dimensions or texture allocation failure prevent the callback.
+    /// Palette and upload errors occur afterward and do not undo bitmap changes.
     pub fn draw<'a>(
         &mut self,
         frame: &'a mut Frame<'_>,
@@ -240,10 +243,11 @@ fn source_coordinate(
 
 /// Presents a fixed-size packed frame as one nearest-filtered sprite.
 ///
-/// Keep the presenter across frames. For upright frames, only the range from
-/// the first changed row through the last is uploaded. Resampling or changing
-/// the transform or encoding requires a full update. Resizing the window and
-/// editing the bound palette leave the frame texture intact.
+/// Keep the presenter across frames in the same graphics context. With the same
+/// transform and encoding, unchanged visible bits need no upload. Edits upload
+/// the first changed row through the last, or the whole frame when resampling.
+/// Changing the transform or switching between RGBA and indexed pixels requires
+/// a full update. Resizing the window or editing the palette leaves the texture intact.
 ///
 /// # Examples
 ///
@@ -301,10 +305,10 @@ pub struct FramePresenter {
 }
 
 impl FramePresenter {
-    /// Allocates the display texture once, during startup.
+    /// Allocates the display texture at `size = [width, height]` in game pixels.
     ///
     /// # Errors
-    /// Returns an error if the GPU cannot allocate the texture.
+    /// Returns an error for zero or unsupported dimensions or a failed allocation.
     pub fn new(
         graphics: &mut Graphics,
         size: [u32; 2],
@@ -333,6 +337,7 @@ impl FramePresenter {
     ///
     /// # Errors
     /// Returns an error for an incorrectly sized buffer, invalid palette or a failed upload.
+    /// After an upload failure the next upload refreshes the entire frame.
     pub fn present<'a>(
         &mut self,
         frame: &'a mut Frame<'_>,
@@ -341,7 +346,10 @@ impl FramePresenter {
         self.present_in(frame, bits, frame.screen.bounds())
     }
 
-    /// Applies the configured fit inside `area` in window points. Nothing spills outside it.
+    /// Clears the whole window to black, then fits the frame inside `area` in window points.
+    /// The area is clipped to the window and rounded inward to whole physical pixels.
+    /// If none fit, the canvas stays black. The packed rows required by [`Self::present`]
+    /// are still validated and uploaded as needed.
     ///
     /// # Errors
     /// Returns the same errors as [`Self::present`].

@@ -1,8 +1,7 @@
-//! Drives the real host of this system with real input and checks what a game sees.
+//! Runs scripted input against the Linux X11 host, one window at a time on the main thread.
 //!
 //! It opens windows, so a plain `cargo test` leaves it out:
-//! `cargo test --all-features --test host` runs it. Scenarios run one after another on the main
-//! thread, because macOS allows windows nowhere else.
+//! `cargo test --all-features --test host` runs it. Other platforms have no scenarios yet.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use oxirea::prelude::*;
@@ -202,7 +201,8 @@ impl Game {
         self.until(move || state.frames.get() > now)
     }
 
-    /// Waits for exactly these events. Any other one fails the scenario.
+    /// Matches the next events in order, even across frames. A mismatch fails the scenario;
+    /// any events after the match stay queued for the next assertion.
     #[track_caller]
     fn sees(&self, expected: &[Event]) -> impl Future<Output = ()> {
         let (state, expected) = (self.0.clone(), expected.to_vec());
@@ -223,7 +223,8 @@ impl Game {
         })
     }
 
-    /// Ends a script whose game the host ends by itself after this frame.
+    /// Leaves the script pending so only the host's close decision can end the game.
+    /// Completing the script normally would return `Flow::Exit` and mask a missed close.
     async fn ends(&self) {
         self.0.over.set(true);
         pending().await

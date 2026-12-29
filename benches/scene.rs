@@ -1,4 +1,4 @@
-//! Scene recording costs per sprite, shape, glyph, and stroke segment.
+//! Scene recording costs per sprite, shape, text character and stroke segment.
 
 #[path = "common.rs"]
 mod common;
@@ -44,6 +44,8 @@ fn sprites_in_ordered_groups(bencher: Bencher, count: usize) {
     });
 }
 
+/// Measures recording per-sprite parameters. The blind stage accepts empty shader
+/// source because it never compiles or runs the effect.
 #[divan::bench(args = COUNTS)]
 fn sprites_with_an_effect(bencher: Bencher, count: usize) {
     let (mut stage, sheet) = blind();
@@ -77,7 +79,7 @@ fn circles(bencher: Bencher, count: usize) {
     });
 }
 
-/// Letters of a page of text.
+/// Counts ASCII characters in complete lines, including spaces that produce no ink.
 #[divan::bench(args = [2_000])]
 fn letters(bencher: Bencher, count: usize) {
     let font = font();

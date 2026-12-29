@@ -28,6 +28,8 @@ pub(super) trait View: Message + DowncastTarget + AsRef<NSObject> {
     fn stop(&self, result: Result<(), RunError>);
 }
 
+/// Main-thread state owned by the game view. The host only borrows the native view pointer,
+/// but its waker and the display link retain the view. macOS breaks both cycles on shutdown.
 #[derive(Default)]
 pub(super) struct Engine {
     /// Empty during the callback to prevent reentrant frames. Events can still queue.
@@ -37,7 +39,7 @@ pub(super) struct Engine {
 }
 
 impl Engine {
-    /// Loads the game. Frames begin with [`run`](Self::run).
+    /// Installs the runner and game before [`run`](Self::run) schedules display callbacks.
     pub(super) fn load<V: View>(
         view: &Retained<V>,
         layer: Retained<CAMetalLayer>,
@@ -110,7 +112,8 @@ pub(super) fn frame_now(view: &impl View) {
     frame(view, CACurrentMediaTime());
 }
 
-/// Runs a frame that will be visible at `time`, unless one is already under way.
+/// Runs a frame at the display link's target timestamp or the time of an immediate request.
+/// A nested request leaves its events queued rather than reentering the game.
 pub(super) fn frame(view: &impl View, time: f64) {
     let engine = view.engine();
     let Some((mut runner, mut game)) = engine.running.take() else {
@@ -132,16 +135,19 @@ pub(super) fn frame(view: &impl View, time: f64) {
     });
     engine.running.replace(Some((runner, game)));
     let timer: &NSObject = view.as_ref();
-    // SAFETY: The view responds to `wake`, which takes nothing.
+    // An event can wake the view before a timed rest expires. The new decision supersedes
+    // the old timer, even if the game now wants to sleep indefinitely.
+    // SAFETY: This runs on the main thread where the view's delayed requests were scheduled.
     unsafe { NSObject::cancelPreviousPerformRequestsWithTarget(timer) };
     match result {
         Ok(Next::Continue) => engine.wake(),
         Ok(Next::Rest(time)) => {
             engine.rest();
             if let Some(time) = time {
+                // SAFETY: Foundation exports this immutable run loop mode.
                 let modes =
                     objc2_foundation::NSArray::from_slice(&[unsafe { NSRunLoopCommonModes }]);
-                // SAFETY: As above.
+                // SAFETY: Both game views implement the no-argument `wake` selector.
                 unsafe {
                     timer.performSelector_withObject_afterDelay_inModes(
                         sel!(wake),
@@ -160,7 +166,7 @@ pub(super) fn frame(view: &impl View, time: f64) {
     }
 }
 
-/// Wakes the view from any thread.
+/// Workers may retain a wake handle, but only the main queue accesses the view.
 fn waker<V: View>(view: Retained<V>) -> Waker {
     let mtm = MainThreadMarker::new().expect("views live on the main thread");
     let view = Arc::new(MainThreadBound::new(view, mtm));

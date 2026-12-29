@@ -30,6 +30,7 @@ impl Rig {
             touch: Touch::default(),
             scene,
         };
+        // Register the hit areas before the first scripted press.
         rig.frame();
         rig
     }
@@ -237,7 +238,7 @@ fn zones_outside_their_camera_or_clip_cannot_be_touched() {
     rig.scene.group(nowhere, |scene| {
         scene.zone(Zone::Other, Rect::new(20.0, 20.0, 50.0, 50.0));
     });
-    // Recorded high to low, and low before high in the group.
+    // The inner order 5 wins inside group 1 but cannot put it above group 2.
     rig.scene
         .group(Group::ordered(2), |scene| scene.zone(Zone::Button, full));
     rig.scene.group(Group::ordered(1), |scene| {

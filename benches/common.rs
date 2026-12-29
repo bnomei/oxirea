@@ -1,11 +1,14 @@
-//! Workloads shared by the bench binaries. Every one includes this file with `#[path]`.
 #![allow(dead_code)]
+
+//! Shared benchmark fixtures for recording and rendering the same seeded sprite workloads.
 
 use oxirea::prelude::*;
 use oxirea::testkit::Stage;
 
+/// Logical extent used for sprite positions and the stage camera.
 pub const SCREEN: Vec2 = Vec2::new(1280.0, 720.0);
 
+/// Parses the bundled typeface so scene benchmarks can exclude font loading.
 pub fn font() -> Font {
     Font::from_bytes(include_bytes!("../assets/Cantarell-Regular.ttf")).unwrap()
 }
@@ -17,6 +20,7 @@ pub fn blind() -> (Stage, Region) {
     (stage, sheet)
 }
 
+/// Loads an eight-by-eight grid of colored discs into this stage's atlas.
 pub fn sheet(stage: &mut Stage) -> Region {
     let art = Image::painted(128, 128, |at| {
         let inside = (at % 16.0 - 8.0).length() < 7.5;
@@ -29,6 +33,7 @@ pub fn sheet(stage: &mut Stage) -> Region {
     sheet
 }
 
+/// Precomputed position, rotation in radians and sheet cell for one sprite.
 #[derive(Copy, Clone)]
 pub struct Body {
     pub at: Vec2,
@@ -54,6 +59,7 @@ pub fn bodies(count: usize) -> Vec<Body> {
         .collect()
 }
 
+/// Records the baseline sprite workload without depth groups or effects.
 pub fn record_bodies(scene: &mut Scene, sheet: Region, bodies: &[Body]) {
     for body in bodies {
         let sprite = Sprite::new(sheet.cell(16, 16, body.cell));

@@ -13,15 +13,16 @@ pub enum LcdColor {
     Black,
     /// An opaque one bit.
     White,
-    /// Make the destination pixel transparent.
+    /// Make the destination pixel transparent without changing its color bit.
     Clear,
-    /// Toggle the destination bit.
+    /// Toggle the stored color bit and make the pixel opaque.
     Xor,
     /// Eight rows of color bits followed by eight rows of opacity bits; unset opacity skips drawing.
     Pattern([u8; 16]),
 }
 
-/// How an opaque source pixel combines with the destination. Masked-out source pixels never draw.
+/// How an opaque source pixel combines with the destination. Every written pixel
+/// becomes opaque. Masked-out source pixels leave both destination planes untouched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DrawMode {
     /// Write the source bit.
@@ -201,7 +202,10 @@ fn rim(width: i32, inside: impl Fn(i32) -> bool, hole: impl Fn(i32) -> bool) -> 
     [outer..inner, width - inner..width - outer]
 }
 
-/// A CPU bitmap. Rows and the start of each plane are four-byte aligned. Writes take effect immediately.
+/// A CPU bitmap with four-byte-aligned rows and planes. Writes take effect immediately.
+/// Drawing uses logical pixels, translated by the draw offset before clipping and
+/// stenciling. Pixel reads and raw plane access use unshifted bitmap coordinates.
+/// Shapes with nonpositive dimensions or stroke widths draw nothing.
 #[derive(Debug, Clone)]
 pub struct Bitmap {
     width: u32,
@@ -213,8 +217,11 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
-    /// Creates a bitmap initialized to `color`. Panics for dimensions outside signed coordinate
-    /// range or if the allocation size is not representable. XOR starts on a black background.
+    /// Creates a bitmap initialized to `color`. Zero dimensions are allowed.
+    /// XOR and patterns start on opaque black, so pattern holes stay black.
+    ///
+    /// # Panics
+    /// Panics for dimensions above `i32::MAX` or an unrepresentable allocation size.
     pub fn new(width: u32, height: u32, color: LcdColor) -> Self {
         assert!(width <= i32::MAX as u32 && height <= i32::MAX as u32);
         let stride = width.div_ceil(32) as usize * 4;
@@ -242,19 +249,21 @@ impl Bitmap {
     pub fn height(&self) -> u32 {
         self.height
     }
-    /// Byte distance between successive rows.
+    /// Byte distance between rows in either plane: `width.div_ceil(32) * 4`.
     pub fn row_bytes(&self) -> usize {
         self.stride
     }
-    /// Raw color plane, including row padding. The high bit of byte zero is the leftmost pixel.
+    /// Top-to-bottom color rows, including padding. The high bit of each row's
+    /// first byte is the leftmost pixel; a set bit means white.
     pub fn data(&self) -> &[u8] {
         self.data.bytes()
     }
-    /// Mutably borrows the same bytes used by drawing and readback.
+    /// Edits the color bits used by drawing and readback without changing opacity.
     pub fn data_mut(&mut self) -> &mut [u8] {
         self.data.bytes_mut()
     }
-    /// Raw opacity plane with the same layout as `data`; absent means fully opaque.
+    /// Raw opacity plane with the same layout as [`Self::data`]. Set bits are
+    /// opaque; an absent mask means the whole bitmap is opaque.
     pub fn mask(&self) -> Option<&[u8]> {
         self.mask.as_ref().map(Plane::bytes)
     }
@@ -894,7 +903,8 @@ impl Bitmap {
         }
     }
 
-    /// Copies `[x, y, width, height]` to `at`, magnifying each texel to `scale` square pixels.
+    /// Copies `[x, y, width, height]` from the source to logical `at`, magnifying
+    /// each texel to a `scale` × `scale` block of pixels.
     /// Source and destination clipping preserve the requested alignment. Zero scale draws nothing.
     pub fn draw_region(
         &mut self,
@@ -954,6 +964,7 @@ impl Bitmap {
 
     /// Nearest-neighbor affine blit. The fractional source anchor (`0.5, 0.5` for center)
     /// lands at `(x, y)`. Positive degrees rotate clockwise; negative scales reflect.
+    /// Zero scale on either axis or any non-finite input draws nothing.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_rotated_bitmap(
         &mut self,

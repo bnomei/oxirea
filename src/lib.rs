@@ -29,8 +29,11 @@
 //! The origin is at the top left and `y` increases downward. Window coordinates, pointer
 //! positions, and [`Screen::safe_area`] use points. Images and target canvases use pixels.
 //! [`Screen::scale`] gives pixels per point. Use [`Camera::to_world`] to convert a position on
-//! the window canvas to scene coordinates. Scene rotations use clockwise radians, while
-//! [`monochrome`] rotations use clockwise degrees. [`Color`] stores sRGB bytes with straight alpha.
+//! the window canvas to scene coordinates.
+//!
+//! Angles increase clockwise. Sprite and shape rotations use radians, [`Shape::arc`] takes
+//! turns from twelve o'clock, and [`monochrome`] rotations use degrees. [`Color`] stores
+//! sRGB bytes with straight alpha.
 //!
 //! # Examples and testing
 //!

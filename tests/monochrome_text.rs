@@ -1,3 +1,6 @@
+//! Bitmap font layout uses glyph advances even when the ink is narrower, overhangs
+//! the line or falls outside the clip. Check both measured sizes and painted pixels.
+
 use oxirea::monochrome::{
     Bitmap, BitmapFont, DrawMode,
     LcdColor::{Black, Clear, White},

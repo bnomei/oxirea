@@ -4,7 +4,11 @@ use crate::Color;
 use glam::Vec2;
 use std::fmt;
 
-/// Straight-alpha RGBA pixels, top row first.
+/// A CPU copy of tightly packed, straight-alpha RGBA pixels, top row first.
+///
+/// [`AtlasBuilder::add`](crate::AtlasBuilder::add) copies the pixels. Later edits
+/// affect only this image. For a sprite that changes in place, upload [`Self::pixels`]
+/// with [`Graphics::update_dynamic_texture`](crate::Graphics::update_dynamic_texture).
 #[derive(Clone, Eq, PartialEq)]
 pub struct Image {
     width: u32,
@@ -102,7 +106,8 @@ impl Image {
         })
     }
 
-    /// Decodes a PNG of any color type to eight-bit RGBA.
+    /// Decodes a PNG of any color type to eight-bit RGBA. Embedded color profiles
+    /// do not change the decoded channel values.
     ///
     /// # Errors
     ///

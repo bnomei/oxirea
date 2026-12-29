@@ -1,3 +1,6 @@
+//! Tiled, transformed and dithered blits. Clipping must preserve the source sampling
+//! position, while the fade pattern stays anchored to the destination.
+
 use oxirea::monochrome::{
     ordered_dither_pattern, Bitmap, BitmapFlip, DrawMode,
     LcdColor::{Black, Clear, White},

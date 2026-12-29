@@ -31,6 +31,8 @@ use std::cell::{Cell, RefCell};
 /// Points per scroll line for devices without precise scrolling deltas.
 const LINE: f64 = 10.0;
 
+/// Keeps the game view alive as both window and application delegate until the AppKit
+/// loop returns. Detaches the delegates before closing the window during teardown.
 pub(crate) fn run(config: Config, start: Box<Start>) -> Result<(), RunError> {
     let mtm = MainThreadMarker::new()
         .ok_or_else(|| RunError::System(String::from("`run` belongs on the main thread")))?;
@@ -42,7 +44,8 @@ pub(crate) fn run(config: Config, start: Box<Start>) -> Result<(), RunError> {
     );
     // SAFETY: The value is a number, as this setting expects.
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
-    // SAFETY: The first call decides the class of the only application object.
+    // SAFETY: The host must make the first `sharedApplication` call so the singleton
+    // is an `App` with our `sendEvent:` override, not a plain NSApplication.
     let app: Retained<App> = unsafe { msg_send![App::class(), sharedApplication] };
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let layer = CAMetalLayer::new();
@@ -602,6 +605,8 @@ impl GameView {
         self.engine().wake();
     }
 
+    /// Give the game a chance to call `Host::keep_open` before AppKit needs a reply,
+    /// even when the window is hidden and display link callbacks have stopped.
     fn ask_to_close(&self) {
         self.engine().push(Event::CloseRequested);
         frame_now(self);

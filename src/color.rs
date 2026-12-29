@@ -1,9 +1,9 @@
-//! Eight-bit sRGB colors, stored exactly as they reach the GPU.
+//! Straight-alpha sRGB colors for drawing, image pixels and palette entries.
 
 /// A straight-alpha sRGB color with eight bits per channel.
 ///
-/// Channels are the bytes written to a vertex, so equal colors draw equal pixels on
-/// every backend.
+/// Supply RGB at full intensity regardless of alpha. The renderer premultiplies
+/// colors for blending, so half-transparent red is `Color::rgba(255, 0, 0, 128)`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 #[repr(C)]
 pub struct Color {
@@ -48,7 +48,8 @@ impl Color {
         Self::rgba(r, g, b, a)
     }
 
-    /// Returns this color with its alpha multiplied by `opacity`, clamped to `0.0..=1.0`.
+    /// Multiplies alpha by `opacity` and leaves RGB unchanged. The result saturates
+    /// at 255, so a factor above one can make a translucent color more opaque.
     #[inline]
     pub fn faded(self, opacity: f32) -> Self {
         Self {
@@ -57,7 +58,8 @@ impl Color {
         }
     }
 
-    /// Blends each channel towards `other`. An `amount` of zero returns `self`.
+    /// Interpolates sRGB bytes and alpha independently, without compositing the colors.
+    /// `amount` is clamped to `0.0..=1.0`, from `self` to `other`.
     #[inline]
     pub fn mix(self, other: Self, amount: f32) -> Self {
         // Convert the blend factor once to 16-bit fixed point for all four channels.

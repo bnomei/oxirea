@@ -1,3 +1,6 @@
+//! Nine-slice panels and tile grids under clipping. Small targets expose which
+//! borders and atlas cells survive when the layout extends beyond the bitmap.
+
 use oxirea::monochrome::{
     Bitmap, DrawMode,
     LcdColor::{Black, Clear, White},

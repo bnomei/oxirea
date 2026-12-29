@@ -1,4 +1,6 @@
-//! Everything a game usually needs, for a single `use oxirea::prelude::*`.
+//! Common window, input and scene types for `use oxirea::prelude::*`.
+//! Import [`crate::monochrome`], [`crate::monotron`] and [`crate::DynamicTexture`]
+//! separately when you need them.
 
 pub use crate::{
     run, vec2, Atlas, AtlasBuilder, Camera, Canvas, Color, Config, Corner, Effect, Event, Feel,

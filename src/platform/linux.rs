@@ -24,12 +24,17 @@ use x11_dl::{xinput2, xlib, xrandr};
 /// Points one notch of a wheel scrolls.
 const NOTCH: f32 = 40.0;
 
+/// Renders test stages into textures without opening an X11 window.
 #[cfg(feature = "testkit")]
 pub(crate) fn offscreen() -> Result<Box<dyn Backend>, BackendError> {
     Ok(Box::new(Gl::new(Context::offscreen()?)?))
 }
 
+/// Drives frames on the X11 thread. Worker wake-ups use a socket so they can interrupt
+/// the same wait as X events without calling Xlib or touching the GL context.
 pub(crate) fn run(config: Config, start: Box<Start>) -> Result<(), RunError> {
+    // Declare the window first so EGL releases its surface and display before XCloseDisplay,
+    // including on early returns from startup or rendering.
     let mut window = Window::open(&config)?;
     let context = Context::window(X11 {
         display: window.display.cast(),
@@ -45,11 +50,13 @@ pub(crate) fn run(config: Config, start: Box<Start>) -> Result<(), RunError> {
     for end in [&woken, &wake] {
         end.set_nonblocking(true).map_err(system)?;
     }
-    // A full pipe already holds a wake-up, so a failed write loses nothing.
+    // A full socket already holds a wake-up, so the writer need not block for space.
     let waker = Waker::new(move || drop((&wake).write(&[0])));
     let host = Host::new(waker, window.id as *mut c_void);
     let mut runner = Runner::new(graphics, host, window.screen());
     let clock = Instant::now();
+    // A deadline ends a timed rest. Input can end it sooner, but neither can bypass
+    // `earliest`, the refresh limit on a frame that is already due.
     let (mut due, mut earliest, mut deadline) = (true, clock, None);
     loop {
         window.read_events(&mut runner.events);
@@ -151,7 +158,8 @@ impl Drop for Window {
     }
 }
 
-/// Suppresses Xlib's default termination on errors, including requests to destroyed windows.
+/// Process-wide Xlib error handler. A clipboard requestor can disappear before the reply;
+/// the default handler would exit the game on that protocol error.
 unsafe extern "C" fn ignore_error(_: *mut xlib::Display, _: *mut xlib::XErrorEvent) -> c_int {
     0
 }
@@ -357,8 +365,8 @@ impl Window {
     }
 
     fn read_events(&mut self, events: &mut Vec<Event>) {
-        // SAFETY: `XNextEvent` fills the event it is given, and each union field is read only
-        // for the event type it belongs to.
+        // SAFETY: The zeroed union receives one event. All variants start with `type_`;
+        // only key events use the other fields of the copy saved before filtering.
         unsafe {
             while (self.x.XPending)(self.display) > 0 {
                 let mut event: xlib::XEvent = std::mem::zeroed();
@@ -379,9 +387,10 @@ impl Window {
 
     /// # Safety
     ///
-    /// `event` must come from this window's display.
+    /// `event` must be the last event read from this display, with any cookie still unclaimed.
     unsafe fn read_event(&mut self, event: &mut xlib::XEvent, events: &mut Vec<Event>) {
         let point = |x: c_int, y: c_int| Vec2::new(x as f32, y as f32) / self.scale;
+        // SAFETY: Match the Xlib event type before interpreting the corresponding union member.
         unsafe {
             match event.get_type() {
                 kind @ (xlib::KeyPress | xlib::KeyRelease) => {
@@ -469,6 +478,8 @@ impl Window {
                 }
                 xlib::GenericEvent if self.fetch(&mut event.generic_event_cookie) => {
                     let cookie = &mut event.generic_event_cookie;
+                    // SAFETY: `touchscreen` selects only XI motion and touch events, all
+                    // XIDeviceEvent payloads. The borrow ends before XFreeEventData.
                     self.touch(cookie.evtype, &*cookie.data.cast(), events);
                     (self.x.XFreeEventData)(self.display, cookie);
                 }
@@ -571,6 +582,7 @@ impl Window {
     ///
     /// `request` must come from this window's display.
     unsafe fn offer(&self, request: &xlib::XSelectionRequestEvent) {
+        // SAFETY: The fields are integers and a raw pointer. A zero property means refusal.
         let mut answer: xlib::XSelectionEvent = unsafe { std::mem::zeroed() };
         answer.type_ = xlib::SelectionNotify;
         answer.requestor = request.requestor;
@@ -593,7 +605,8 @@ impl Window {
             }
             _ => (0, 0, ptr::null::<c_uchar>(), 0),
         };
-        // SAFETY: `data` points to `length` items of `format` bits that outlive the call.
+        // SAFETY: Xlib reads `length` bytes for UTF-8 or C longs for 32-bit atoms.
+        // The text and atom array both outlive the property write.
         unsafe {
             if format != 0 {
                 (self.x.XChangeProperty)(
@@ -653,7 +666,8 @@ impl Window {
     ) -> Option<R> {
         let (mut kind, mut format, mut length, mut rest) = (0, 0, 0, 0);
         let mut data = ptr::null_mut();
-        // SAFETY: Xlib allocates `data` with `length` items, aligned for any type.
+        // SAFETY: Check the returned type and format before borrowing Xlib's `length`
+        // items as `T`. The slice is valid only during `read`, before XFree.
         unsafe {
             (self.x.XGetWindowProperty)(
                 self.display,
@@ -778,6 +792,7 @@ unsafe fn refresh(display: *mut xlib::Display, root: c_ulong) -> Duration {
 }
 
 /// An input context for typing, from the input method the user chose or else the one in Xlib.
+/// Selecting the user's locale changes `LC_CTYPE` for the whole process.
 ///
 /// # Safety
 ///
