@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 — 2026-12-29
+
+### Fixed
+
+- Unchanged camera views stop repainting after the renderer starts skipping offscreen
+  blocks in a retained scene. A changing HUD can still repaint over a cached camera layer.
+- Removing an overlay reveals the scene immediately, even when the overlay filled the
+  same batch with as many items as the renderer skipped.
+
 ## 0.3.0 — 2026-12-29
 
 ### Added

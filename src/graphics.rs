@@ -1,9 +1,8 @@
 //! Manages graphics resources and batches scene commands for the window and offscreen targets.
 //!
-//! Each attachment has its own recording. At frame end, the renderer skips repainting a valid
-//! attachment if its recording matches the one on display. Starting with the first draw, the
-//! renderer can reuse geometry without copying or comparing its bytes until a scene, view or
-//! resource generation changes.
+//! Each attachment alternates between two recordings. The renderer reuses geometry from
+//! the matching prefix of the older recording. At frame end it compares the result with
+//! the recording on display to decide whether the attachment needs repainting.
 
 pub(crate) mod palette;
 
@@ -968,6 +967,10 @@ pub struct Canvas<'a> {
 impl Canvas<'_> {
     /// Draws `scene` through `camera`, clipped to its viewport. Zones are ignored; use
     /// [`Touch::draw`](crate::Touch::draw) to make them touchable.
+    ///
+    /// A camera with an effect or palette draws into a separate layer. Draw a changing
+    /// HUD afterward with a plain camera so the renderer can reuse the layer's pixels
+    /// while repainting the window.
     pub fn draw<Z>(&mut self, scene: &Scene<Z>, camera: Camera) {
         self.draw_tape(&scene.tape, camera);
     }
