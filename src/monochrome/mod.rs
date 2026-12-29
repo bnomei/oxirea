@@ -4,8 +4,36 @@
 //! [`DisplayConfig::size`] fixes the resolution. Drawing changes the packed [`Bitmap`]
 //! immediately. Reading its bytes never waits for GPU commands.
 //!
-//! Use [`FramePresenter`] directly if the game already produces a packed frame.
-//! Presentation reads the color plane only. Masks control compositing between bitmaps.
+//! - Keep a [`Monochrome`] to draw once per window callback. Use [`DisplayConfig`]
+//!   for a fixed game surface with a choice of six [scaling policies](PixelFit).
+//! - Keep a [`Display`] and a [`FramePresenter`] separately when the window can
+//!   refresh between game ticks. Present the same bytes again without advancing the game.
+//! - For an existing packed buffer, use just the presenter. It reads the color
+//!   plane only. Masks control compositing between bitmaps.
+//!
+//! # Draw once, read the result immediately
+//!
+//! Shape methods take explicit [`LcdColor`] ink. Bitmap and [font](BitmapFont) draws
+//! on a display use its current [`DrawMode`]. A cursor drawn twice with XOR restores
+//! the terrain, so there is no need to save the pixels underneath it.
+//!
+//! ```
+//! use oxirea::monochrome::{Display, LcdColor};
+//!
+//! let mut display = Display::new(400, 240);
+//! let screen = display.frame_mut();
+//! screen.draw_line(0, 12, 399, 12, 1, LcdColor::White);
+//! screen.draw_rect(8, 8, 9, 9, LcdColor::Xor);
+//! assert_eq!(screen.pixel(8, 12), LcdColor::Black);
+//! assert_eq!(screen.pixel(8, 13), LcdColor::White);
+//! screen.draw_rect(8, 8, 9, 9, LcdColor::Xor);
+//! assert_eq!(screen.pixel(8, 12), LcdColor::White);
+//! assert_eq!(screen.pixel(8, 13), LcdColor::Black);
+//! ```
+//!
+//! Import [masked art](Bitmap::from_planes) once. For larger layouts, draw a
+//! [tile map](Bitmap::draw_tile_grid) or a [stretchable panel](Bitmap::draw_nine_slice).
+//! Clips, draw offsets and stencils belong to the current drawing target.
 
 mod assets;
 mod blits;
@@ -23,6 +51,26 @@ use state::DrawingState;
 
 /// An ordered drawing session. The display is always available, even when a bitmap
 /// is selected for drawing. The game owns the bitmap again when it pops the context.
+///
+/// # Examples
+///
+/// Build a transparent stamp offscreen, then draw it twice. [`Self::target`] follows
+/// the context stack. [`Self::frame_mut`] always writes to the screen.
+///
+/// ```
+/// use oxirea::monochrome::{Bitmap, BitmapFlip, Display, LcdColor};
+///
+/// let mut display = Display::new(12, 5);
+/// display.push_context(Some(Bitmap::new(5, 5, LcdColor::Clear)));
+/// display.target().draw_rect(0, 0, 5, 5, LcdColor::White);
+/// display.frame_mut().set_pixel(2, 2, LcdColor::White);
+/// let stamp = display.pop_context().unwrap();
+/// for x in [0, 7] {
+///     display.draw_bitmap(&stamp, x, 0, BitmapFlip::None);
+/// }
+/// assert_eq!(display.frame().pixel(2, 2), LcdColor::White);
+/// assert_eq!(display.frame().pixel(9, 2), LcdColor::Black);
+/// ```
 pub struct Display {
     screen: Bitmap,
     stack: Vec<(Option<Bitmap>, DrawMode, DrawingState)>,

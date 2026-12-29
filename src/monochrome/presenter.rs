@@ -25,6 +25,40 @@ pub enum PixelFit {
 }
 
 /// Startup configuration shared by the drawing surface and its presenter.
+///
+/// # Examples
+///
+/// Create the display once in [`run`](crate::run). A 400 × 240 game fits at 2× in
+/// 800 × 480 physical pixels, but at 1× in 799 × 480. Below 1×, [`PixelFit::Integer`]
+/// shrinks the whole picture proportionally. Black fills the unused space.
+///
+/// ```no_run
+/// use oxirea::{monochrome::*, prelude::*};
+///
+/// fn main() -> Result<(), RunError> {
+///     run(Config::new("Radar", 800, 480).fullscreen(), |graphics| {
+///         let mut mono = DisplayConfig {
+///             size: Some([400, 240]),
+///             fit: PixelFit::Integer,
+///             edge_to_edge: false,
+///         }.create();
+///         // Zero bits display as black, one bits as green. The bitmap stays one-bit.
+///         mono.palette = Some(graphics.create_palette(&[Color::BLACK, Color::hex(0x80ff93)])?);
+///         Ok(move |frame: &mut Frame<'_>| {
+///             mono.draw(frame, |display| {
+///                 let screen = display.frame_mut();
+///                 screen.clear(LcdColor::Black);
+///                 screen.draw_ellipse(100, 20, 200, 200, 1, LcdColor::White);
+///                 screen.draw_line(200, 120, 260, 40, 1, LcdColor::White);
+///             }).expect("present radar");
+///             Flow::Wait
+///         })
+///     })
+/// }
+/// ```
+///
+/// Use [`Monochrome::default()`] instead to follow the window in points. At 2×
+/// display scale, each point then covers a 2 × 2 block of physical pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayConfig {
     /// `None` follows the output dimensions in window points. `Some` locks game resolution.
@@ -57,6 +91,31 @@ impl DisplayConfig {
 }
 
 /// A retained one-bit display. By default one bitmap cell covers one window point.
+/// Keep it across calls to [`Self::draw`]. See [`DisplayConfig`] for a complete
+/// fixed-resolution game loop and [`FramePresenter`] for an existing framebuffer.
+///
+/// # Examples
+///
+/// Keep a one-pixel border on all four edges, including after a resize. Read the
+/// dimensions inside the callback because the bitmap follows the window.
+///
+/// ```no_run
+/// use oxirea::{monochrome::*, prelude::*};
+///
+/// fn main() -> Result<(), RunError> {
+///     run(Config::new("Border", 640, 360), |_| {
+///         let mut mono = Monochrome::default();
+///         Ok(move |frame: &mut Frame<'_>| {
+///             mono.draw(frame, |display| {
+///                 let b = display.frame_mut();
+///                 let (w, h) = (b.width() as i32, b.height() as i32);
+///                 b.draw_rect(0, 0, w, h, LcdColor::White);
+///             }).expect("present border");
+///             Flow::Wait
+///         })
+///     })
+/// }
+/// ```
 #[derive(Default)]
 pub struct Monochrome {
     config: DisplayConfig,
@@ -185,6 +244,45 @@ fn source_coordinate(
 /// the first changed row through the last is uploaded. Resampling or changing
 /// the transform or encoding requires a full update. Resizing the window and
 /// editing the bound palette leave the frame texture intact.
+///
+/// # Examples
+///
+/// The game draws into its own [`Display`](super::Display) on simulation ticks.
+/// On every refresh, present that frame in the safe area and draw controls in
+/// window points. Keep the presenter and display between refreshes.
+///
+/// ```
+/// use oxirea::{monochrome::*, prelude::*};
+///
+/// fn refresh(frame: &mut Frame<'_>, presenter: &mut FramePresenter,
+///            display: &Display, controls: &Scene) -> Result<(), GraphicsError> {
+///     let screen = frame.screen;
+///     let mut canvas = presenter.present_in(frame, display.frame().data(), screen.safe_area)?;
+///     canvas.draw(controls, screen.camera());
+///     Ok(())
+/// }
+///
+/// let mut display = Display::new(400, 240);
+/// // Each row has 50 visible bytes and 2 padding bytes. Set (399, 1) to white.
+/// let stride = display.frame().row_bytes();
+/// assert_eq!(stride, 52);
+/// display.frame_mut().data_mut()[stride + 49] |= 1;
+/// assert_eq!(display.frame().pixel(399, 1), LcdColor::White);
+/// # #[cfg(feature = "testkit")]
+/// # {
+/// # let mut stage = oxirea::testkit::Stage::new(800., 480.).unwrap();
+/// # let mut presenter = FramePresenter::new(stage.graphics(), [400, 240], PixelFit::Integer).unwrap();
+/// # stage.frame(0., &mut |frame| {
+/// #     refresh(frame, &mut presenter, &display, &Scene::new()).unwrap();
+/// #     Flow::Wait
+/// # });
+/// # assert_eq!(stage.picture().unwrap().pixel(799, 3), Some(Color::WHITE));
+/// # }
+/// ```
+///
+/// Allocate with `FramePresenter::new(graphics, [400, 240], PixelFit::Integer)`
+/// during startup. If you already own the packed rows, pass them directly in
+/// place of `display.frame().data()`. No second bitmap is required.
 pub struct FramePresenter {
     size: [u32; 2],
     fit: PixelFit,

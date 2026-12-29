@@ -11,6 +11,23 @@ impl Bitmap {
     /// `one` selects the color represented by a set source bit (black for ink
     /// stamps, white for display data). Set opacity bits draw even when the
     /// source color is white. Returns `None` for invalid sizes, stride or ink.
+    ///
+    /// # Examples
+    ///
+    /// The first pixel paints black, the second paints white and the third
+    /// leaves the black background alone. Only the mask distinguishes the last two.
+    ///
+    /// ```
+    /// use oxirea::monochrome::{Bitmap, BitmapFlip, DrawMode, LcdColor};
+    ///
+    /// let ink = [0b1000_0000];
+    /// let opaque = [0b1100_0000];
+    /// let stamp = Bitmap::from_planes(3, 1, 1, &ink, Some(&opaque), LcdColor::Black).unwrap();
+    /// let mut dst = Bitmap::new(3, 1, LcdColor::Black);
+    /// dst.set_pixel(0, 0, LcdColor::White);
+    /// dst.draw_bitmap(&stamp, 0, 0, BitmapFlip::None, DrawMode::Copy);
+    /// assert_eq!(dst.data()[0] & 0b1110_0000, 0b0100_0000);
+    /// ```
     pub fn from_planes(
         width: u32,
         height: u32,

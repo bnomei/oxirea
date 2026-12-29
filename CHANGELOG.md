@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.0 — 2026-12-29
+
+### Added
+
+- Draw into a packed one-bit bitmap with `oxirea::monochrome`. Read pixels immediately,
+  combine masked sprites, draw bitmap text and present at window size or a fixed resolution.
+- Swap exact sprite colors, animate indexed slots or map a finished view to a palette
+  with exact replacement, nearest sRGB or perceptual OKLab matching.
+- Give each camera its own shader and palette. Draw a shared HUD outside the processed views.
+- Update RGBA sprites with `DynamicTexture` and request desktop fullscreen with `Config::fullscreen`.
+
+### Performance
+
+- Composite one-bit spans in 32-pixel words and upload only the range of rows that changed
+  when presenting upright frames.
+- Share nearest-color lookup grids across views and reuse recorded geometry when only
+  camera effects or palette colors change.
+
+### Upgrading from 0.1
+
+Set `oxirea-for-games` to `0.2` in both dependencies and dev-dependencies. `Camera` and
+`Sprite` have new public fields. Replace `Camera { world, viewport }` with
+`Camera::new(world, viewport)` or add `palette: None` and `effect: None`. For `Sprite`
+literals, add `palette: None` or start with `Sprite::new(region)`. Existing constructor
+calls keep their previous appearance.
+
 ## 0.1.2 — 2026-12-27
 
 ### Fixed

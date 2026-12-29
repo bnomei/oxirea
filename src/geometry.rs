@@ -159,6 +159,56 @@ impl Camera {
     /// Runs a [shader](crate::Graphics::load_effect) over the visible viewport.
     /// `picture(uv)` samples only this layer, `size` is its physical pixel size,
     /// and `params` can change each frame. Input coordinates are unaffected.
+    ///
+    /// # Split screen with a shared HUD
+    ///
+    /// Load the effect and palette once. Draw the same world in both halves,
+    /// keeping its original colors on the left. On the right, dim the blended
+    /// view before matching it to two inks. Changing `params.x` adjusts the
+    /// brightness without editing the scene or recompiling the shader.
+    ///
+    /// ```
+    /// use oxirea::prelude::*;
+    ///
+    /// fn load(g: &mut Graphics) -> Result<(Effect, Palette), GraphicsError> {
+    ///     let dim = g.load_effect("dim", "vec4 effect(vec2 uv) {
+    ///         vec4 p = picture(uv);
+    ///         return vec4(p.rgb * params.x, p.a);
+    ///     }")?;
+    ///     let inks = g.create_palette(&[Color::BLACK, Color::WHITE])?;
+    ///     Ok((dim, inks))
+    /// }
+    ///
+    /// fn split(frame: &mut Frame<'_>, scene: &Scene, hud: &Scene, dim: Effect, inks: Palette) {
+    ///     let half = frame.screen.size * vec2(0.5, 1.0);
+    ///     let world = Rect::new(0., 0., 120., 120.);
+    ///     let left = Camera::fit(world, Rect::from_origin_size(Vec2::ZERO, half));
+    ///     let right = Camera::fit(world, Rect::from_origin_size((half.x, 0.), half))
+    ///         .with_effect(dim, [0.4, 0., 0., 0.])
+    ///         .with_palette(ScreenPalette::Nearest(inks));
+    ///     let mut window = frame.graphics.window(Color::BLACK);
+    ///     window.draw(scene, left);
+    ///     window.draw(scene, right);
+    ///     window.draw(hud, frame.screen.camera());
+    /// }
+    /// # #[cfg(feature = "testkit")]
+    /// # {
+    /// # let mut stage = oxirea::testkit::Stage::new(240., 120.).unwrap();
+    /// # let (dim, inks) = load(stage.graphics()).unwrap();
+    /// # let mut scene = Scene::new();
+    /// # scene.panel(Rect::new(0., 0., 120., 120.), 0., Color::WHITE);
+    /// # let mut hud = Scene::new();
+    /// # hud.panel(Rect::new(110., 0., 20., 20.), 0., Color::hex(0xff0000));
+    /// # stage.frame(0., &mut |f| { split(f, &scene, &hud, dim, inks); Flow::Wait });
+    /// # let image = stage.picture().unwrap();
+    /// # assert_eq!(image.pixel(60, 60), Some(Color::WHITE));
+    /// # assert_eq!(image.pixel(180, 60), Some(Color::BLACK));
+    /// # assert_eq!(image.pixel(125, 10), Some(Color::hex(0xff0000)));
+    /// # }
+    /// ```
+    ///
+    /// The HUD uses a plain camera so it keeps its colors. A window-wide
+    /// [screen palette](crate::Graphics::set_screen_palette) would affect it too.
     #[must_use]
     pub const fn with_effect(self, effect: Effect, params: [f32; 4]) -> Self {
         Self {

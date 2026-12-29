@@ -183,7 +183,8 @@ impl AtlasBuilder {
 
     /// Indexes exact RGB matches before premultiplication. Unlisted pixels keep their color.
     /// Use the same ordered colors with [`Graphics::create_palette`](crate::Graphics::create_palette).
-    /// A sprite without an override draws the original image.
+    /// A sprite without an override draws the original image. See [`Palette`] for an
+    /// example that cycles colors without changing the sprite.
     ///
     /// # Errors
     /// As for [`Self::add`], or if `originals` is not 1–256 distinct opaque colors.
@@ -229,6 +230,28 @@ impl AtlasBuilder {
 
     /// Imports top-first slot numbers and optional 8-bit alpha, one byte of each per pixel.
     /// Slots may start with identical colors. Edit those by slot, not by RGB key.
+    ///
+    /// # Examples
+    ///
+    /// Both lamps start red. Only the second lamp turns green, even though the
+    /// original image has no RGB difference between the two pixels.
+    ///
+    /// ```
+    /// use oxirea::prelude::*;
+    ///
+    /// fn lamps(g: &mut Graphics) -> Result<Sprite, StartError> {
+    ///     let red = Color::rgb(255, 0, 0);
+    ///     let originals = [red, red];
+    ///     let mut atlas = AtlasBuilder::new(Filter::Nearest);
+    ///     let region = atlas.add_indexed(2, 1, &[0, 1], None, &originals)?;
+    ///     g.load(atlas)?;
+    ///     let colors = g.create_indexed_palette(&originals)?;
+    ///     g.set_palette_slot(colors, 1, Color::rgb(0, 255, 0))?;
+    ///     Ok(Sprite::new(region).with_palette(colors))
+    /// }
+    /// # #[cfg(feature = "testkit")]
+    /// # lamps(oxirea::testkit::Stage::blind(2., 1.).graphics()).unwrap();
+    /// ```
     ///
     /// # Errors
     /// As for [`Self::add`], or if the dimensions, lengths, indices or colors are invalid.

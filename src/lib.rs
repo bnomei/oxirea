@@ -34,9 +34,16 @@
 //!
 //! # Examples and testing
 //!
-//! Start with the window example in [`run`]. Enable `testkit` for the `examples` lessons and
-//! `testkit::Stage`. A blind stage drives the frame callback without a graphics device. An
-//! offscreen stage uses the platform renderer for pixel assertions.
+//! Start with the window example in [`run`], then choose a rendering path:
+//!
+//! - [Draw directly into one-bit pixels](monochrome) or [fit a fixed display](monochrome::DisplayConfig).
+//! - [Animate a sprite's colors](Palette) or [limit the whole window](ScreenPalette).
+//! - [Split the screen between cameras with different effects](Camera::with_effect).
+//! - [Replace RGBA pixels in a retained scene](DynamicTexture).
+//!
+//! Enable `testkit` for the `examples` lessons and `testkit::Stage`. A blind stage drives the
+//! frame callback without a graphics device. An offscreen stage uses the platform renderer for
+//! pixel assertions.
 //!
 //! # Public API boundary
 //!

@@ -227,6 +227,30 @@ impl Target {
 
 /// A fixed-size, writable RGBA picture. Its region stays valid across uploads.
 /// Free the GPU storage with [`Graphics::destroy_dynamic_texture`].
+///
+/// # Examples
+///
+/// Record a two-pixel status light once. Update its pixels before drawing the
+/// same scene again. Each update replaces the entire image in top-to-bottom row
+/// order with four bytes per pixel. Supply straight alpha, even for dim pixels.
+///
+/// ```
+/// use oxirea::{prelude::*, DynamicTexture};
+///
+/// fn lights(g: &mut Graphics) -> Result<(Scene, DynamicTexture), GraphicsError> {
+///     let mut texture = g.create_dynamic_texture(2, 1, Filter::Nearest)?;
+///     let mut scene = Scene::new();
+///     scene.sprite((20., 10.), Sprite::new(texture.region()).with_size((40., 20.)));
+///     let red_and_half_green = [255, 0, 0, 255, 0, 255, 0, 128];
+///     g.update_dynamic_texture(&mut texture, &red_and_half_green)?;
+///     Ok((scene, texture))
+/// }
+/// # #[cfg(feature = "testkit")]
+/// # lights(oxirea::testkit::Stage::blind(40., 20.).graphics()).unwrap();
+/// ```
+///
+/// For packed one-bit rows, [`FramePresenter`](crate::monochrome::FramePresenter)
+/// handles expansion, scaling and skipping unchanged rows.
 pub struct DynamicTexture {
     region: Region,
     desc: TextureDesc,
@@ -465,8 +489,8 @@ impl Graphics {
     }
 
     /// Compiles an effect for [`Sprite::with_effect`](crate::Sprite::with_effect)
-    /// or [`Camera::with_effect`]. `name`
-    /// appears in error messages. Loading the same name and source again returns the first one.
+    /// or [`Camera::with_effect`]. Errors identify the effect by `name`.
+    /// Loading the same name and source again returns the first handle.
     ///
     /// `source` defines `vec4 effect(vec2 uv)` in the part of GLSL that Metal shares. `uv` runs
     /// from `(0, 0)` at the top left of the picture to `(1, 1)`. The function can read

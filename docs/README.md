@@ -9,6 +9,8 @@ from a checkout with `cargo run --locked --example hello`.
 | --- | --- | --- |
 | Draw a shape and check its color | [First frame](../src/examples/tier_a/a01_first_frame.rs) | [Scene](../src/scene.rs), [Shape](../src/shape.rs) |
 | Pack images and draw a sprite | [Sprites](../src/examples/tier_a/a02_sprites.rs) | [AtlasBuilder](../src/atlas.rs), [Sprite](../src/sprite.rs) |
+| Draw directly into packed pixels | [One-bit instrument panel](../examples/monochrome.rs) | [Display](../src/monochrome/mod.rs), [DisplayConfig and FramePresenter](../src/monochrome/presenter.rs) |
+| Cycle colors and apply effects to separate views | [Palette flight](../examples/palettes.rs) | [Palette and ScreenPalette](../src/graphics/palette.rs), [Camera](../src/geometry.rs) |
 | Measure and position a label | [Text](../src/examples/tier_a/a03_text.rs) | [Font](../src/font.rs) |
 | Draw the world and HUD with separate cameras | [Cameras](../src/examples/tier_a/a04_cameras.rs) | [Camera](../src/geometry.rs) |
 | Handle a tap or drag | [Taps](../src/examples/tier_b/b01_taps.rs), [Drags](../src/examples/tier_b/b02_drags.rs) | [Touch and Gesture](../src/touch.rs) |

@@ -19,6 +19,58 @@ use std::ops::Range;
 /// A recorded scene stores the handle. All draws using it see the latest colors
 /// when submitted, even if recorded before an edit. Release the table with
 /// [`Graphics::destroy_palette`] when it is no longer needed.
+///
+/// # Flash the sky and cycle the water
+///
+/// Give [`AtlasBuilder::add_paletted`](crate::AtlasBuilder::add_paletted) and
+/// [`Graphics::create_palette`] the same ordered RGB keys. Only exact matches
+/// in the source image become editable. Other colors and per-pixel alpha survive.
+/// A second sprite using the same region without a palette keeps its original colors.
+///
+/// ```
+/// use oxirea::prelude::*;
+///
+/// const SKY: Color = Color::hex(0x87ceeb);
+///
+/// fn load(g: &mut Graphics, coast: &Image) -> Result<(Scene, Palette), StartError> {
+///     let keys = [SKY, Color::hex(0x175088), Color::hex(0x268ac0), Color::hex(0x64bedd)];
+///     let mut atlas = AtlasBuilder::new(Filter::Nearest);
+///     let region = atlas.add_paletted(coast, &keys)?;
+///     g.load(atlas)?;
+///     let colors = g.create_palette(&keys)?;
+///     let mut scene = Scene::new();
+///     scene.sprite(region.size() * 0.5, Sprite::new(region).with_palette(colors));
+///     Ok((scene, colors))
+/// }
+///
+/// fn tick(g: &mut Graphics, colors: Palette, flash: bool) -> Result<(), GraphicsError> {
+///     let sky = if flash { Color::hex(0xff3020) } else { SKY };
+///     g.set_palette_color(colors, SKY, sky)?;
+///     g.rotate_palette(colors, 1..4, 1) // Only the three water slots move.
+/// }
+/// # #[cfg(feature = "testkit")]
+/// # {
+/// # let mut stage = oxirea::testkit::Stage::new(2., 1.).unwrap();
+/// # let mut coast = Image::filled(2, 1, SKY).unwrap();
+/// # coast.set_pixel(1, 0, Color::hex(0x175088));
+/// # let (scene, colors) = load(stage.graphics(), &coast).unwrap();
+/// # for (flash, sky, water) in [(true, Color::hex(0xff3020), 0x64bedd), (false, SKY, 0x268ac0)] {
+/// #     tick(stage.graphics(), colors, flash).unwrap();
+/// #     stage.frame(0.1, &mut |f| {
+/// #         f.graphics.window(Color::BLACK).draw(&scene, f.screen.camera());
+/// #         Flow::Wait
+/// #     });
+/// #     let image = stage.picture().unwrap();
+/// #     assert_eq!(image.pixel(0, 0), Some(sky));
+/// #     assert_eq!(image.pixel(1, 0), Some(Color::hex(water)));
+/// # }
+/// # }
+/// ```
+///
+/// Call `load` once and `tick` once per animation step, then draw the same scene.
+/// `SKY` always means the original blue, even when that slot displays red.
+/// Use [indexed slots](crate::AtlasBuilder::add_indexed) if two parts of the
+/// image start with identical colors but should animate independently.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Palette(pub(crate) TextureId);
 
@@ -27,6 +79,41 @@ pub struct Palette(pub(crate) TextureId);
 ///
 /// Matching uses the blended pixel's straight RGB and preserves its alpha. To
 /// address an original color before blending, use [`crate::Sprite::with_palette`].
+///
+/// # Choose the scope and the distance metric
+///
+/// A window mapping includes the clear color, every camera and the HUD. Use
+/// [`Camera::with_palette`](crate::Camera::with_palette) instead to limit one view.
+/// [`Replace`](Self::Replace) leaves unlisted colors alone. The nearest modes
+/// map every color to a displayed slot. With only black and white, pure green
+/// is closer to black in sRGB bytes but closer to white in OKLab.
+///
+/// ```
+/// use oxirea::prelude::*;
+///
+/// fn limit_window(g: &mut Graphics, inks: Palette, perceptual: bool) -> Result<(), GraphicsError> {
+///     let mapping = if perceptual {
+///         ScreenPalette::NearestOklab(inks)
+///     } else {
+///         ScreenPalette::Nearest(inks)
+///     };
+///     g.set_screen_palette(Some(mapping))
+/// }
+/// # #[cfg(feature = "testkit")]
+/// # {
+/// # let mut stage = oxirea::testkit::Stage::new(1., 1.).unwrap();
+/// # let inks = stage.graphics().create_palette(&[Color::BLACK, Color::WHITE]).unwrap();
+/// # for (perceptual, expected) in [(false, Color::BLACK), (true, Color::WHITE)] {
+/// #     limit_window(stage.graphics(), inks, perceptual).unwrap();
+/// #     stage.frame(0., &mut |f| { f.graphics.window(Color::hex(0x00ff00)); Flow::Wait });
+/// #     assert_eq!(stage.picture().unwrap().pixel(0, 0), Some(expected));
+/// # }
+/// # }
+/// ```
+///
+/// Pass `None` to [`Graphics::set_screen_palette`] to remove the pass. Moving
+/// sprites and cameras reuse the nearest-color lookup grid. Editing the palette
+/// rebuilds it on the next draw. Small sRGB palettes (under 16 colors) skip the grid.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum ScreenPalette {
     /// Replace exact original RGB keys. All other pixels pass through.
@@ -529,6 +616,26 @@ fn nearest_cells(bytes: &[u8], pixels: &mut [u8], perceptual: bool) {
 impl Graphics {
     /// Selects the final window mapping. `None` restores direct rendering. Targets are
     /// unaffected. Record the window as usual each frame, even for a palette-only change.
+    ///
+    /// # Examples
+    ///
+    /// Turn every pure red pixel black, including red in the HUD. A red sprite
+    /// blended into pink no longer matches the key. To change that sprite before
+    /// blending, use a [sprite palette](crate::Sprite::with_palette) instead.
+    ///
+    /// ```
+    /// use oxirea::prelude::*;
+    ///
+    /// fn hide_red(g: &mut Graphics) -> Result<Palette, GraphicsError> {
+    ///     let red = Color::rgb(255, 0, 0);
+    ///     let swaps = g.create_palette(&[red])?;
+    ///     g.set_palette_color(swaps, red, Color::BLACK)?;
+    ///     g.set_screen_palette(Some(ScreenPalette::Replace(swaps)))?;
+    ///     Ok(swaps)
+    /// }
+    /// # #[cfg(feature = "testkit")]
+    /// # hide_red(oxirea::testkit::Stage::blind(1., 1.).graphics()).unwrap();
+    /// ```
     ///
     /// # Errors
     /// Rejects a missing palette, ambiguous replacement keys or shader compilation failure.
