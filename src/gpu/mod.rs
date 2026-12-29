@@ -186,6 +186,8 @@ pub(crate) struct Recording {
     pub size: [u32; 2],
     /// Premultiplied clear color.
     pub clear: [f32; 4],
+    /// Effect already included in the retained pixels. Compare parameters by bit pattern.
+    pub baked: Option<(crate::Effect, [u32; 4])>,
     /// Glyph page generation. Reassigning texels invalidates earlier recordings.
     pub glyphs: u32,
     pub instances: Vec<Instance>,
@@ -201,6 +203,7 @@ impl Recording {
     /// Starts a frame without clearing the previous draws. Only a matching prefix is reusable.
     pub(crate) fn restart(&mut self, size: [u32; 2], clear: [f32; 4]) {
         (self.size, self.clear, self.kept) = (size, clear, 0);
+        self.baked = None;
     }
 
     /// Advances past the next cached draw only if its source matches.
@@ -274,6 +277,7 @@ impl Recording {
         }
         self.size == other.size
             && self.clear == other.clear
+            && self.baked == other.baked
             && self.glyphs == other.glyphs
             && self.batches == other.batches
             && same(&self.instances[instances..], &other.instances[instances..])

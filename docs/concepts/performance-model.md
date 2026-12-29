@@ -72,6 +72,17 @@ output. Consecutive identical cameras share that work. Oxirea reuses the scene w
 shader parameters change, and reuses both inputs when only the camera palette changes.
 It releases unused targets when the canvas is redrawn with fewer effects or destroyed.
 
+For a static, opaque camera effect without a palette, `Canvas::draw_cached_effect` keeps
+the finished pixels in that same target. Redrawing a moving overlay then costs a texture
+sample instead of another shader run. Changing the scene or shader parameters requires
+an extra pass and one temporary input per distinct viewport size for that frame. Equal
+sizes share the input. Use ordinary draws for animated effects and translucent layers.
+
+On Metal, `FramePresenter` can upload one-bit rows directly for `Native` and `Integer`
+fits. A 400 × 240 frame uses 12,480 bytes including row padding instead of 384,000 RGBA
+bytes. Shrinking an integer fit below 1× or transforming the source beyond inversion
+allocates an expanded texture on demand. The presenter keeps it until `destroy`.
+
 A screen palette adds one window-sized target and a final draw.
 If only the screen palette changes, Oxirea reuses the composited scene. `Replace` searches
 sorted RGB keys. Prefer a sprite palette for a local color change.

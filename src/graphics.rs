@@ -34,6 +34,8 @@ pub struct Graphics {
     changes: u32,
     /// Slots freed this frame but still available to pending draws.
     doomed: Vec<TextureSlot>,
+    /// Unshaded camera inputs shared by size until frame end. All slots are in `doomed`.
+    scratch: Vec<([u32; 2], TextureSlot)>,
     /// Name and source of every compiled effect.
     effects: Vec<(String, String)>,
     glyphs: Glyphs,
@@ -123,7 +125,13 @@ impl Surface {
         self.used = 0;
     }
 
-    fn layer(&mut self, camera: Camera, lens: &mut Lens, consecutive: bool) -> &mut Recording {
+    fn layer(
+        &mut self,
+        camera: Camera,
+        lens: &mut Lens,
+        consecutive: bool,
+        cache: bool,
+    ) -> &mut Recording {
         let [x, y, w, h] = lens.scissor(None).unwrap();
         lens.offset -= Vec2::new(x as f32, y as f32);
         lens.edges = [0, 0, w, h];
@@ -146,7 +154,15 @@ impl Surface {
             layer.camera = camera;
             layer.batch = batch;
             layer.next.restart([w, h], [0.; 4]);
+            if cache && camera.palette.is_none() {
+                layer.next.baked = camera
+                    .effect
+                    .map(|(fx, params)| (fx, params.map(f32::to_bits)));
+            }
             self.used += 1;
+        } else if !cache {
+            // Consecutive draws share one effect. A normal draw opts the whole layer out.
+            self.layers[self.used - 1].next.baked = None;
         }
         &mut self.layers[self.used - 1].next
     }
@@ -343,6 +359,7 @@ impl Graphics {
             textures: Vec::new(),
             changes: 0,
             doomed: Vec::new(),
+            scratch: Vec::new(),
             effects: Vec::new(),
             glyphs: Glyphs::default(),
             window: Surface::default(),
@@ -676,6 +693,7 @@ impl Graphics {
         let recorded = std::mem::take(&mut self.window.recorded);
         let painted = self.paint(recorded.then_some(self.onto));
         self.release_unused_grids();
+        self.scratch.clear();
         for slot in self.doomed.drain(..) {
             self.backend.destroy_texture(slot);
             self.textures[slot as usize] = Texture::FREE;
@@ -793,10 +811,49 @@ impl Graphics {
             return Ok(self.backend.paint(onto, &surface.next)?);
         }
         surface.valid = false;
-        surface.valid = self.backend.paint(onto, &surface.next)?;
+        surface.valid = if let Some((fx, bits)) = surface.next.baked {
+            self.paint_cached_effect(onto, &surface.next, (fx, bits.map(f32::from_bits)))?
+        } else {
+            self.backend.paint(onto, &surface.next)?
+        };
         self.missed |= !surface.valid;
         std::mem::swap(&mut surface.next, &mut surface.shown);
         Ok(surface.valid)
+    }
+
+    /// Rebuild directly into the retained layer. Passes run in order, so a later
+    /// layer of the same size can overwrite the input as soon as the effect reads it.
+    fn paint_cached_effect(
+        &mut self,
+        onto: Attachment,
+        scene: &Recording,
+        effect: (Effect, [f32; 4]),
+    ) -> Result<bool, BackendError> {
+        let [width, height] = scene.size;
+        let slot = match self.scratch.iter().find(|(size, _)| *size == scene.size) {
+            Some(&(_, slot)) => slot,
+            None => {
+                let slot = self.free_slot();
+                self.backend.create_target(
+                    slot,
+                    TextureDesc {
+                        width,
+                        height,
+                        layers: 1,
+                        filter: Filter::Nearest,
+                    },
+                )?;
+                self.doomed.push(slot);
+                self.scratch.push((scene.size, slot));
+                slot
+            }
+        };
+        self.backend.paint(Attachment::Texture(slot), scene)?;
+        let mut pass = Recording::default();
+        pass.restart(scene.size, [0.; 4]);
+        pass.composite([0, 0, width, height]);
+        pass.bind(0, TextureUse { slot, version: 0 }, Some(effect), None);
+        self.backend.paint(onto, &pass)
     }
 
     fn release_layers(&mut self, layers: impl IntoIterator<Item = Layer>) {
@@ -831,6 +888,7 @@ impl Graphics {
     ) -> Result<(), GraphicsError> {
         let [w, h] = layer.next.size;
         let slot = self.intermediate(&mut layer.scene, [w, h])?;
+        let mut effect = layer.camera.effect.filter(|_| layer.next.baked.is_none());
         let next = &mut self.surface(Attachment::Texture(slot)).next;
         if snapshot {
             // The snapshot must leave the input available for the real frame.
@@ -846,7 +904,6 @@ impl Graphics {
             );
         }
         let mut input = painted?;
-        let mut effect = layer.camera.effect;
         let mapping = layer
             .camera
             .palette
@@ -901,7 +958,7 @@ impl Graphics {
         Image::from_rgba8(w, h, pixels).map_err(|error| GraphicsError::Driver(error.to_string()))
     }
 
-    fn check_size(&self, width: u32, height: u32) -> Result<(), GraphicsError> {
+    pub(crate) fn check_size(&self, width: u32, height: u32) -> Result<(), GraphicsError> {
         let limit = self.backend.max_texture_size().min(u32::from(u16::MAX));
         if (1..=limit).contains(&width) && (1..=limit).contains(&height) {
             return Ok(());
@@ -972,10 +1029,21 @@ impl Canvas<'_> {
     /// HUD afterward with a plain camera so the renderer can reuse the layer's pixels
     /// while repainting the window.
     pub fn draw<Z>(&mut self, scene: &Scene<Z>, camera: Camera) {
-        self.draw_tape(&scene.tape, camera);
+        self.draw_tape(&scene.tape, camera, false);
     }
 
-    fn draw_tape(&mut self, tape: &Tape, camera: Camera) {
+    /// Retains the finished pixels of an opaque layer with a static camera effect.
+    /// Use [`Self::draw`] for animation or translucent layers:
+    /// caching rounds the effect to RGBA8 before blending with the background.
+    ///
+    /// Changes to the layer or effect rebuild it with a temporary texture. All
+    /// consecutive draws through this camera must opt in. Cameras with a palette
+    /// or without an effect follow the ordinary draw path.
+    pub fn draw_cached_effect<Z>(&mut self, scene: &Scene<Z>, camera: Camera) {
+        self.draw_tape(&scene.tape, camera, true);
+    }
+
+    fn draw_tape(&mut self, tape: &Tape, camera: Camera, cache: bool) {
         let Some(onto) = self.onto else {
             return;
         };
@@ -988,7 +1056,7 @@ impl Canvas<'_> {
         };
         let processed = camera.effect.is_some() || camera.palette.is_some();
         let next = if processed {
-            surface.layer(camera, &mut lens, self.processing)
+            surface.layer(camera, &mut lens, self.processing, cache)
         } else {
             &mut surface.next
         };

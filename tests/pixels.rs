@@ -648,7 +648,7 @@ fn split_cameras_apply_sprite_then_shader_then_palette_before_the_hud_and_window
 
 #[test]
 fn a_scene_above_a_processed_view_stays_current_while_either_changes() {
-    let mut stage = Stage::new(8., 2.).unwrap();
+    let mut stage = Stage::new(12., 2.).unwrap();
     let dim = stage
         .graphics()
         .load_effect(
@@ -659,6 +659,10 @@ fn a_scene_above_a_processed_view_stays_current_while_either_changes() {
     let (mut world, mut hud) = (Scene::new(), Scene::new());
     world.panel(Rect::new(0., 0., 4., 2.), 0., PAPER);
     let half = Color::rgb(128, 128, 128);
+    let copy = |x, value| {
+        Camera::new(Rect::new(0., 0., 4., 2.), Rect::new(x, 0., 4., 2.))
+            .with_effect(dim, [value; 4])
+    };
     for (width, strength, paint, expected) in [
         (4., 1., RED, [PAPER, RED, PAPER]),
         (4., 1., BLUE, [PAPER, BLUE, PAPER]),
@@ -675,12 +679,20 @@ fn a_scene_above_a_processed_view_stays_current_while_either_changes() {
                 let full = frame.screen.camera();
                 let mut window = frame.graphics.window(INK);
                 window.draw(&world, view);
+                // Equal-sized cached views change independently: shader parameters vs content.
+                window.draw_cached_effect(&world, copy(4., strength));
+                window.draw_cached_effect(&hud, copy(8., 1.));
                 window.draw(&hud, full);
+                if !repeated {
+                    let capture = frame.graphics.capture_window().unwrap();
+                    assert_eq!([7, 10].map(|x| at(&capture, x, 1)), [expected[0], paint]);
+                }
                 Flow::Wait
             });
             assert_eq!(stage.painted(), !repeated);
             let image = stage.picture().unwrap();
             assert_eq!([1, 2, 3].map(|x| at(&image, x, 1)), expected);
+            assert_eq!([7, 10].map(|x| at(&image, x, 1)), [expected[0], paint]);
         }
     }
 }

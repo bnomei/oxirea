@@ -71,6 +71,35 @@ fn physical_integer_fit_retains_visible_bits_and_composes_overlay() {
 }
 
 #[test]
+fn integer_fit_preserves_edits_across_the_one_to_one_boundary() {
+    let mut stage = Stage::new(33., 3.).unwrap();
+    let mut presenter = FramePresenter::new(stage.graphics(), [33, 3], PixelFit::Integer).unwrap();
+    let mut bitmap = Bitmap::new(33, 3, LcdColor::Black);
+    // At 1/3 scale the first and last output pixels sample (1, 1) and (31, 1).
+    for (width, edit, first, last) in [
+        (33, Some(1), Color::WHITE, Color::BLACK),
+        (11, None, Color::WHITE, Color::BLACK),
+        (11, Some(31), Color::WHITE, Color::WHITE),
+        (33, None, Color::WHITE, Color::WHITE),
+        (33, Some(1), Color::BLACK, Color::WHITE),
+        (11, None, Color::BLACK, Color::WHITE),
+    ] {
+        if let Some(x) = edit {
+            bitmap.set_pixel(x, 1, LcdColor::Xor);
+        }
+        stage.frame(0., &mut |frame| {
+            let area = Rect::new(0., 0., width as f32, 3.);
+            presenter.present_in(frame, bitmap.data(), area).unwrap();
+            Flow::Wait
+        });
+        let image = stage.picture().unwrap();
+        let (left, right) = if width == 33 { (1, 31) } else { (0, 10) };
+        assert_eq!(image.pixel(left, 1), Some(first));
+        assert_eq!(image.pixel(right, 1), Some(last));
+    }
+}
+
+#[test]
 fn sparse_edits_keep_unchanged_rows_and_the_last_partial_byte() {
     let mut stage = Stage::new(13., 7.).unwrap();
     let mut presenter = FramePresenter::new(stage.graphics(), [13, 7], PixelFit::Native).unwrap();

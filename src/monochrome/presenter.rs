@@ -1,4 +1,4 @@
-//! Expands packed one-bit frames into a retained display texture and fits it to the window.
+//! Presents one-bit frames through a retained texture fitted to the window.
 
 use crate::graphics::DynamicTexture;
 use crate::{
@@ -134,8 +134,8 @@ impl Monochrome {
     /// Draw overlays on the returned canvas to keep them outside the display palette.
     ///
     /// # Errors
-    /// Unsupported dimensions or texture allocation failure prevent the callback.
-    /// Palette and upload errors occur afterward and do not undo bitmap changes.
+    /// Unsupported dimensions or initial allocation failure prevent the callback.
+    /// Presentation errors afterward do not undo bitmap changes.
     pub fn draw<'a>(
         &mut self,
         frame: &'a mut Frame<'_>,
@@ -246,8 +246,10 @@ fn source_coordinate(
 /// Keep the presenter across frames in the same graphics context. With the same
 /// transform and encoding, unchanged visible bits need no upload. Edits upload
 /// the first changed row through the last, or the whole frame when resampling.
-/// Changing the transform or switching between RGBA and indexed pixels requires
-/// a full update. Resizing the window or editing the palette leaves the texture intact.
+/// Changing the transform or encoding requires a full update. Editing a bound
+/// palette leaves the texture intact. Metal can decode packed rows directly at
+/// native and integer scales. Shrinking below 1× or resampling the source uses
+/// an expanded texture, allocated on first use and retained until destruction.
 ///
 /// # Examples
 ///
@@ -295,8 +297,12 @@ pub struct FramePresenter {
     previous_transform: PresentationTransform,
     /// Optional two-slot color table for zero and one bits, respectively. Borders stay black.
     pub palette: Option<Palette>,
-    bound: Option<Palette>,
+    bound: Option<crate::Region>,
     texture: DynamicTexture,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    decoder: Option<crate::Effect>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    expanded: Option<DynamicTexture>,
     scene: Scene,
     /// Scratch map from display columns to source columns. `None` marks a border.
     columns: Vec<Option<usize>>,
@@ -315,7 +321,19 @@ impl FramePresenter {
         fit: PixelFit,
     ) -> Result<Self, GraphicsError> {
         let [width, height] = size;
-        let texture = graphics.create_dynamic_texture(width, height, Filter::Nearest)?;
+        let texels = width;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let (texels, decoder) = if matches!(fit, PixelFit::Native | PixelFit::Integer) {
+            // The expanded fallback must obey the same device limit as before.
+            graphics.check_size(width, height)?;
+            match graphics.load_effect("Packed LCD", crate::gpu::metal::PACKED_LCD) {
+                Ok(effect) => (width.div_ceil(32), Some(effect)),
+                Err(_) => (texels, None),
+            }
+        } else {
+            (texels, None)
+        };
+        let texture = graphics.create_dynamic_texture(texels, height, Filter::Nearest)?;
         Ok(Self {
             size,
             fit,
@@ -324,6 +342,10 @@ impl FramePresenter {
             palette: None,
             bound: None,
             texture,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            decoder,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            expanded: None,
             scene: Scene::new(),
             columns: Vec::new(),
             previous: Vec::with_capacity(width.div_ceil(8) as usize * height as usize),
@@ -336,7 +358,7 @@ impl FramePresenter {
     /// Draw overlays onto the returned canvas; starting another window discards this display.
     ///
     /// # Errors
-    /// Returns an error for an incorrectly sized buffer, invalid palette or a failed upload.
+    /// Returns an error for a wrong buffer size, invalid palette, failed allocation or upload.
     /// After an upload failure the next upload refreshes the entire frame.
     pub fn present<'a>(
         &mut self,
@@ -371,17 +393,59 @@ impl FramePresenter {
         if let Some(palette) = self.palette {
             frame.graphics.check_display_palette(palette)?;
         }
-        if self.scene.is_empty() || self.bound != self.palette {
-            let mut region = self.texture.region();
-            region.original = self.palette.map(|id| (id, Filter::Nearest));
-            self.scene.clear();
-            self.scene.sprite(region.size() * 0.5, Sprite::new(region));
-            if self.bound.is_some() != self.palette.is_some() {
-                self.previous.clear(); // Switching between RGBA and indexed storage.
-            }
-            self.bound = self.palette;
-        }
         let t = self.transform;
+        let upright = PresentationTransform {
+            inverted: t.inverted,
+            ..Default::default()
+        };
+        let scale = frame.screen.scale;
+        let size = vec2(width as f32, height as f32);
+        let viewport = area.intersection(&frame.screen.bounds()).map(|area| {
+            let start = (area.origin() * scale).ceil();
+            let available = (vec2(area.right(), area.bottom()) * scale).floor() - start;
+            (start, available)
+        });
+        let texture = &mut self.texture;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let (texture, decoder) = {
+            // Preserve hardware nearest-sampling at fractional texel boundaries.
+            let shrink = self.fit == PixelFit::Integer
+                && viewport.is_some_and(|(_, available)| available.cmplt(size).any());
+            if self.decoder.is_some() && (t != upright || shrink) {
+                let expanded = match &mut self.expanded {
+                    Some(texture) => texture,
+                    None => self.expanded.insert(frame.graphics.create_dynamic_texture(
+                        self.size[0],
+                        self.size[1],
+                        Filter::Nearest,
+                    )?),
+                };
+                (expanded, None)
+            } else {
+                (texture, self.decoder)
+            }
+        };
+        let mut region = texture.region();
+        region.original = self.palette.map(|id| (id, Filter::Nearest));
+        if self.bound != Some(region) {
+            self.scene.clear();
+            let sprite = Sprite::new(region);
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            let sprite = match decoder {
+                Some(effect) => sprite
+                    .with_size(size)
+                    .with_effect(effect, [size.x, size.y, 0., 0.]),
+                None => sprite,
+            };
+            self.scene.sprite(size * 0.5, sprite);
+            // Dirty rows describe only the last texture and its pixel encoding.
+            if self.bound.is_some_and(|old| {
+                old.texture != region.texture || old.original.is_some() != region.original.is_some()
+            }) {
+                self.previous.clear();
+            }
+            self.bound = Some(region);
+        }
         let mut changed = 0..height;
         if t == self.previous_transform && !self.previous.is_empty() {
             let last_mask = 0xffu8 << ((8 - width % 8) % 8);
@@ -407,10 +471,6 @@ impl FramePresenter {
             if t.inverted {
                 colors.swap(0, 1);
             }
-            let upright = PresentationTransform {
-                inverted: t.inverted,
-                ..Default::default()
-            };
             if t != upright {
                 changed = 0..height;
             }
@@ -419,7 +479,19 @@ impl FramePresenter {
             let columns = &mut self.columns;
             frame
                 .graphics
-                .write_dynamic_texture(&mut self.texture, changed.clone(), |rgba| {
+                .write_dynamic_texture(texture, changed.clone(), |rgba| {
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    if decoder.is_some() {
+                        let rows = &bits[changed.start * stride..changed.end * stride];
+                        if t.inverted {
+                            for (out, byte) in rgba.iter_mut().zip(rows) {
+                                *out = !byte;
+                            }
+                        } else {
+                            rgba.copy_from_slice(rows);
+                        }
+                        return;
+                    }
                     if t != upright {
                         columns.clear();
                         columns.extend((0..width).map(|x| {
@@ -475,12 +547,8 @@ impl FramePresenter {
             self.previous = previous;
         }
         let mut canvas = frame.graphics.window(Color::BLACK);
-        if let Some(area) = area.intersection(&frame.screen.bounds()) {
-            let scale = frame.screen.scale;
-            let start = (area.origin() * scale).ceil();
-            let available = (vec2(area.right(), area.bottom()) * scale).floor() - start;
+        if let Some((start, available)) = viewport {
             if available.min_element() > 0.0 {
-                let size = vec2(width as f32, height as f32);
                 let ratios = available / size;
                 let fit = ratios.min_element();
                 let factor = match self.fit {
@@ -508,8 +576,12 @@ impl FramePresenter {
         Ok(canvas)
     }
 
-    /// Releases the display texture when removing a presenter before shutdown.
+    /// Releases all display textures when removing a presenter before shutdown.
     pub fn destroy(self, graphics: &mut Graphics) {
         graphics.destroy_dynamic_texture(self.texture);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(texture) = self.expanded {
+            graphics.destroy_dynamic_texture(texture);
+        }
     }
 }

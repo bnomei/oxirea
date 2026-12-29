@@ -164,6 +164,19 @@ fragment float4 oxi_fragment(OxiPixel in [[stage_in]],
 }
 ";
 
+/// One RGBA8 texel holds four consecutive LCD bytes, including any row padding.
+/// Read the channels before filtering or palette lookup. `params.xy` excludes padding.
+pub(crate) const PACKED_LCD: &str = "
+float4 effect(float2 uv) {
+    uint2 pos = uint2(clamp(uv * params.xy, 0.0, params.xy - 1.0));
+    float4 raw = oxi_page.read(uint2(pos.x >> 5, pos.y), 0u);
+    uint byte = uint(raw[(pos.x >> 3) & 3u] * 255.0 + 0.5);
+    uint bit = (byte >> (7u - (pos.x & 7u))) & 1u;
+    if ((oxi_paint & 32u) != 0u) return oxi_palette.read(uint2(bit, 0), 0u);
+    return float4(float3(float(bit)), 1.0);
+}
+";
+
 struct Slot {
     texture: Texture,
     desc: TextureDesc,
