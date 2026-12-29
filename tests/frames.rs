@@ -155,6 +155,46 @@ fn a_scene_kept_for_many_frames_shows_every_change() {
 }
 
 #[test]
+fn a_retained_view_stops_repainting_after_block_culling() {
+    let mut stage = Stage::blind(12., 10.);
+    let other = stage
+        .graphics()
+        .create_target(1, 1, Filter::Nearest)
+        .unwrap();
+    let copy = stage.graphics().load_effect("copy", "").unwrap();
+    let near = Rect::new(0., 0., 8., 8.);
+    let far = near.translated((64., 0.));
+    let view = Camera::new(near, near.translated((2., 1.)));
+    for mut camera in [view, view.with_effect(copy, [0.; 4])] {
+        // Each camera starts with a fresh, unmeasured run of two blocks.
+        let mut level = Scene::new();
+        for (area, color) in [(near, Color::WHITE), (far, Color::rgb(255, 0, 0))] {
+            for _ in 0..64 {
+                level.panel(area, 0., color);
+            }
+        }
+        let mut draw = |level: &Scene, camera, clear| {
+            stage.frame(0., &mut |frame| {
+                frame.graphics.target(other, clear);
+                frame.graphics.window(Color::BLACK).draw(level, camera);
+                Flow::Continue
+            });
+            stage.painted()
+        };
+        assert!(draw(&level, camera, Color::BLACK));
+        draw(&level, camera, Color::WHITE);
+        for clear in [Color::BLACK, Color::WHITE, Color::BLACK, Color::WHITE] {
+            assert!(!draw(&level, camera, clear));
+        }
+        camera.world = far;
+        assert!(draw(&level, camera, Color::WHITE));
+        level.panel(far, 0., Color::BLACK);
+        assert!(draw(&level, camera, Color::WHITE));
+        assert!(!draw(&level, camera, Color::WHITE));
+    }
+}
+
+#[test]
 fn a_camera_over_a_large_level_misses_nothing() {
     const VIEW: Rect = Rect::new(0.0, 0.0, 40.0, 40.0);
     let bars = |scene: &mut Scene, bars: std::ops::Range<u16>| {

@@ -467,7 +467,7 @@ impl Tape {
     }
 
     /// Cache rotation-independent block bounds only for scenes with long instance runs.
-    pub(crate) fn measure(&self) {
+    pub(crate) fn measure(&self) -> &[Vec4] {
         self.bounds.get_or_init(|| {
             if !self.runs.iter().any(Run::is_long) {
                 return Vec::new();
@@ -481,7 +481,7 @@ impl Tape {
                 })
             });
             bounds.collect()
-        });
+        })
     }
 
     fn clear(&mut self) {

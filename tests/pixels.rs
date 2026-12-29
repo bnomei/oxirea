@@ -541,6 +541,34 @@ fn cameras_map_the_world_onto_their_viewport_and_clip_to_it() {
 }
 
 #[test]
+fn removing_an_overlay_that_filled_a_culled_block_reveals_the_level_immediately() {
+    let mut stage = Stage::new(8., 8.).unwrap();
+    let area = stage.screen().bounds();
+    let (mut level, mut overlay) = (Scene::new(), Scene::new());
+    for _ in 0..64 {
+        level.panel(area, 0., RED);
+        overlay.panel(area, 0., BLUE);
+    }
+    for _ in 0..64 {
+        level.panel(area.translated((64., 0.)), 0., GREEN);
+    }
+    // The overlay shares the level's batch and replaces exactly as many instances
+    // as culling removed. The batch length alone cannot tell these frames apart.
+    for (covered, expected) in [(false, RED), (true, BLUE), (false, RED)] {
+        stage.frame(0., &mut |frame| {
+            let camera = frame.screen.camera();
+            let mut window = frame.graphics.window(INK);
+            window.draw(&level, camera);
+            if covered {
+                window.draw(&overlay, camera);
+            }
+            Flow::Wait
+        });
+        assert_eq!(at(&stage.picture().unwrap(), 4, 4), expected);
+    }
+}
+
+#[test]
 fn split_cameras_apply_sprite_then_shader_then_palette_before_the_hud_and_window() {
     let mut stage = Stage::new(9., 4.).unwrap();
     stage.screen().scale = 2.;

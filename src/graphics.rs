@@ -990,14 +990,19 @@ impl Canvas<'_> {
             &mut surface.next
         };
         self.processing = processed;
-        let source = Source {
-            scene: tape.edition(),
+        let scene = tape.edition();
+        // Measurement can enable culling between lookup and copy. Sign the draw
+        // with the bounds used for the copy so both recordings converge.
+        let source = |bounds: &[Vec4]| Source {
+            scene,
             view: lens.view(),
             edges: lens.edges,
             textures,
             glyphs,
+            culling: !bounds.is_empty(),
         };
-        if next.keep(&source) {
+        let mut bounds: &[Vec4] = tape.bounds.get().map_or(&[], Vec::as_slice);
+        if next.keep(&source(bounds)) {
             return;
         }
         // Release the surface borrow so we can look up textures while recording.
@@ -1007,21 +1012,16 @@ impl Canvas<'_> {
             surface.layers[surface.used - 1]
                 .scene
                 .and_then(|target| graphics.slot(target.id))
-                .is_some_and(|slot| {
-                    graphics
-                        .surface(Attachment::Texture(slot))
-                        .shown
-                        .has(source.scene)
-                })
+                .is_some_and(|slot| graphics.surface(Attachment::Texture(slot)).shown.has(scene))
         } else {
-            surface.shown.has(source.scene)
+            surface.shown.has(scene)
         };
         if retained {
-            tape.measure();
+            bounds = tape.measure();
         }
         recording.cut();
-        graphics.copy_all(tape, &lens, onto, &mut recording);
-        recording.sign(Some(source));
+        graphics.copy_all(tape, bounds, &lens, onto, &mut recording);
+        recording.sign(Some(source(bounds)));
         let surface = graphics.surface(onto);
         if processed {
             surface.layers[surface.used - 1].next = recording;
@@ -1145,16 +1145,22 @@ fn pixels([from, to]: [Vec2; 2], edges: [u32; 4]) -> Option<[u32; 4]> {
 
 impl Graphics {
     /// Appends the scene's runs in draw order without reordering the scene itself.
-    fn copy_all(&mut self, tape: &Tape, lens: &Lens, onto: Attachment, recording: &mut Recording) {
+    fn copy_all(
+        &mut self,
+        tape: &Tape,
+        bounds: &[Vec4],
+        lens: &Lens,
+        onto: Attachment,
+        recording: &mut Recording,
+    ) {
         let mut order = std::mem::take(&mut self.sorted);
         if tape.unsorted {
             sort(&tape.runs, &mut order, &mut self.spare);
         }
-        match tape.bounds.get() {
-            Some(bounds) if !bounds.is_empty() => {
-                self.copy_measured(tape, bounds, &order, lens, onto, recording);
-            }
-            _ => self.copy_runs(tape, &order, lens, onto, recording),
+        if bounds.is_empty() {
+            self.copy_runs(tape, &order, lens, onto, recording);
+        } else {
+            self.copy_measured(tape, bounds, &order, lens, onto, recording);
         }
         self.sorted = order;
     }

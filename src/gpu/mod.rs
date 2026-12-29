@@ -160,6 +160,8 @@ pub(crate) struct Source {
     pub textures: u32,
     /// Glyph page generation at draw time.
     pub glyphs: u32,
+    /// Block bounds can change the recorded geometry without changing the scene edition.
+    pub culling: bool,
 }
 
 /// Buffer lengths after one scene, used to truncate a recording at a scene boundary.
