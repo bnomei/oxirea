@@ -681,18 +681,27 @@ fn a_scene_above_a_processed_view_stays_current_while_either_changes() {
                 window.draw(&world, view);
                 // Equal-sized cached views change independently: shader parameters vs content.
                 window.draw_cached_effect(&world, copy(4., strength));
-                window.draw_cached_effect(&hud, copy(8., 1.));
+                let combined = copy(8., 1.);
+                window.draw_cached_effect(&world, combined);
+                window.draw_cached_effect(&hud, combined);
                 window.draw(&hud, full);
+                // Applying the opaque effect to the HUD alone would turn x=9 black.
                 if !repeated {
                     let capture = frame.graphics.capture_window().unwrap();
-                    assert_eq!([7, 10].map(|x| at(&capture, x, 1)), [expected[0], paint]);
+                    assert_eq!(
+                        [7, 9, 10].map(|x| at(&capture, x, 1)),
+                        [expected[0], PAPER, paint]
+                    );
                 }
                 Flow::Wait
             });
             assert_eq!(stage.painted(), !repeated);
             let image = stage.picture().unwrap();
             assert_eq!([1, 2, 3].map(|x| at(&image, x, 1)), expected);
-            assert_eq!([7, 10].map(|x| at(&image, x, 1)), [expected[0], paint]);
+            assert_eq!(
+                [7, 9, 10].map(|x| at(&image, x, 1)),
+                [expected[0], PAPER, paint]
+            );
         }
     }
 }
