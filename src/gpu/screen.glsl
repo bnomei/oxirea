@@ -41,15 +41,20 @@ vec4 effect(vec2 uv) {
         int index = cell.x + 16 * cell.y + 256 * cell.z;
         int x = (index & 31) * 8;
         int y = 4 + (index >> 5);
-        int length = int(oxi_entry(oxi_palette, x, y).r * 255.0 + 0.5);
+        vec4 slots = oxi_entry(oxi_palette, x, y);
+        int length = int(slots.r * 255.0 + 0.5);
         if (length > 0) count = length;
+        // A single candidate needs no distance test. Zero means search the full palette.
+        int winner = int(slots.g * 255.0 + 0.5);
+        if (length == 1) count = 0;
         float best = 4.0;
-        int winner = 0;
         for (int i = 0; i < count; ++i) {
             int slot = i;
             if (length > 0) {
-                vec4 slots = oxi_entry(oxi_palette, x + ((i + 1) >> 2), y);
-                slot = int(slots[(i + 1) & 3] * 255.0 + 0.5);
+                // Four slot numbers per texel, after the length.
+                int place = i + 1;
+                if ((place & 3) == 0) slots = oxi_entry(oxi_palette, x + (place >> 2), y);
+                slot = int(slots[place & 3] * 255.0 + 0.5);
             }
             vec3 hi = oxi_entry(oxi_palette, slot, 1).rgb;
             vec3 mid = oxi_entry(oxi_palette, slot, 2).rgb;

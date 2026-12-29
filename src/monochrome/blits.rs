@@ -1,5 +1,6 @@
 //! Tiled, transformed and stippled one-bit blits.
 
+use super::raster::gather;
 use super::{Bitmap, BitmapFlip, DrawMode, LcdColor};
 
 /// Source-to-destination affine rows: `[[a,b,tx],[c,d,ty]]` maps `(u,v)` to
@@ -12,18 +13,20 @@ fn coverage(level: f32) -> u8 {
     (level.clamp(0., 1.) * 16.).round() as u8
 }
 
+/// Repeats one Bayer row twice to align stipple and pattern ink in target space.
+fn bayer_row(y: usize, count: u8) -> u8 {
+    (0..8).fold(0, |row, x| {
+        row | u8::from(BAYER[y % 4][x % 4] < count) << (7 - x)
+    })
+}
+
 /// An opaque gray ink made from a repeating 4×4 Bayer pattern. `white` is the
 /// white fraction, rounded to sixteenths and clamped to 0..=1 (NaN is black).
 pub fn ordered_dither_pattern(white: f32) -> LcdColor {
     let count = coverage(white);
     let mut rows = [255; 16];
-    for y in 0..8 {
-        rows[y] = 0;
-        for x in 0..8 {
-            if BAYER[y % 4][x % 4] < count {
-                rows[y] |= 128 >> x;
-            }
-        }
+    for (y, row) in rows[..8].iter_mut().enumerate() {
+        *row = bayer_row(y, count);
     }
     LcdColor::Pattern(rows)
 }
@@ -67,15 +70,16 @@ impl Projection {
         if xs.is_empty() {
             return;
         }
-        for y in ((top - oy) as i32).max(0)..((bottom - oy) as i32).min(dst.height() as i32) {
+        let ys = ((top - oy) as i32).max(0)..((bottom - oy) as i32).min(dst.height() as i32);
+        dst.blit_rows(ys, xs, mode, |y| {
             let q = (oy - ty) + f64::from(y) + 0.5;
-            for x in xs.clone() {
-                let p = (ox - tx) + f64::from(x) + 0.5;
-                let u = ((d * p - b * q) / self.det).floor() as i32;
-                let v = ((a * q - c * p) / self.det).floor() as i32;
-                dst.blit_pixel(x, y, src.pixel(u, v), mode);
+            move |x, wanted| {
+                gather(wanted, |i| {
+                    let p = (ox - tx) + f64::from(x + i) + 0.5;
+                    src.under((d * p - b * q) / self.det, (a * q - c * p) / self.det)
+                })
             }
-        }
+        });
     }
 }
 
@@ -108,7 +112,9 @@ impl Bitmap {
                 i
             }
         };
-        for yy in y.max(0)..y.saturating_add(h).min(self.height() as i32) {
+        let ys = y.max(0)..y.saturating_add(h).min(self.height() as i32);
+        let (planes, width) = (src.planes(), src.width() as i32);
+        self.blit_rows(ys, xs, mode, |yy| {
             let v = sample(
                 yy,
                 y,
@@ -116,17 +122,18 @@ impl Bitmap {
                 src.height(),
                 matches!(flip, BitmapFlip::Y | BitmapFlip::XY),
             );
-            for xx in xs.clone() {
-                let u = sample(
-                    xx,
-                    x,
-                    phase[0],
-                    src.width(),
-                    matches!(flip, BitmapFlip::X | BitmapFlip::XY),
-                );
-                self.blit_pixel(xx, yy, src.pixel(u, v), mode);
+            let row = planes.row(v);
+            move |xx, _| {
+                let reflected = matches!(flip, BitmapFlip::X | BitmapFlip::XY);
+                let u = sample(xx, x, phase[0], src.width(), reflected);
+                if reflected {
+                    // After reversal, column u must be the leftmost bit.
+                    row.repeated(u - 31, width).map(u32::reverse_bits)
+                } else {
+                    row.repeated(u, width)
+                }
             }
-        }
+        });
     }
 
     /// Inverse-samples source texels at destination pixel centers. A singular
@@ -189,15 +196,17 @@ impl Bitmap {
         if xs.is_empty() {
             return;
         }
-        for yy in y.max(0)
+        let ys = y.max(0)
             ..y.saturating_add(src.height() as i32)
-                .min(self.height() as i32)
-        {
-            for xx in xs.clone() {
-                if BAYER[yy as usize % 4][xx as usize % 4] < count {
-                    self.blit_pixel(xx, yy, src.pixel(xx - x, yy - y), mode);
-                }
+                .min(self.height() as i32);
+        let planes = src.planes();
+        self.blit_rows(ys, xs, mode, |yy| {
+            let row = planes.row(yy - y);
+            let stipple = u32::from_ne_bytes([bayer_row(yy as usize, count); 4]);
+            move |xx, _| {
+                let [color, opacity] = row.bits(xx - x);
+                [color, opacity & stipple]
             }
-        }
+        });
     }
 }

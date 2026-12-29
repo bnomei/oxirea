@@ -68,6 +68,35 @@ fn physical_integer_fit_retains_visible_bits_and_composes_overlay() {
 }
 
 #[test]
+fn sparse_edits_keep_unchanged_rows_and_the_last_partial_byte() {
+    let mut stage = Stage::new(13., 7.).unwrap();
+    let mut presenter = FramePresenter::new(stage.graphics(), [13, 7], PixelFit::Native).unwrap();
+    let mut bitmap = Bitmap::new(13, 7, LcdColor::Black);
+    for y in 0..7 {
+        bitmap.set_pixel(y, y, LcdColor::White);
+    }
+    for rows in [&[][..], &[2, 5], &[6], &[1, 3, 5]] {
+        for &y in rows {
+            bitmap.set_pixel(12, y, LcdColor::Xor);
+        }
+        stage.frame(0.01, &mut |frame| {
+            presenter.present(frame, bitmap.data()).unwrap();
+            Flow::Wait
+        });
+        let image = stage.picture().unwrap();
+        for y in 0..7 {
+            for x in 0..13 {
+                let white = bitmap.pixel(x, y) == LcdColor::White;
+                assert_eq!(
+                    image.pixel(x as u32, y as u32),
+                    Some(if white { Color::WHITE } else { Color::BLACK })
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn default_tracks_both_window_dimensions_in_points_before_drawing() {
     let mut stage = Stage::new(11., 7.).unwrap();
     let mut mono = oxirea::monochrome::Monochrome::default();

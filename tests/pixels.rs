@@ -619,6 +619,45 @@ fn split_cameras_apply_sprite_then_shader_then_palette_before_the_hud_and_window
 }
 
 #[test]
+fn a_scene_above_a_processed_view_stays_current_while_either_changes() {
+    let mut stage = Stage::new(8., 2.).unwrap();
+    let dim = stage
+        .graphics()
+        .load_effect(
+            "dim",
+            "vec4 effect(vec2 uv) { return vec4(picture(uv).rgb * params.x, 1.0); }",
+        )
+        .unwrap();
+    let (mut world, mut hud) = (Scene::new(), Scene::new());
+    world.panel(Rect::new(0., 0., 4., 2.), 0., PAPER);
+    let half = Color::rgb(128, 128, 128);
+    for (width, strength, paint, expected) in [
+        (4., 1., RED, [PAPER, RED, PAPER]),
+        (4., 1., BLUE, [PAPER, BLUE, PAPER]),
+        (4., 0.502, BLUE, [half, BLUE, half]),
+        (3., 0.502, BLUE, [half, BLUE, INK]),
+        (4., 1., RED, [PAPER, RED, PAPER]),
+    ] {
+        hud.clear();
+        hud.panel(Rect::new(2., 0., 1., 2.), 0., paint);
+        for repeated in [false, true] {
+            stage.frame(0.1, &mut |frame| {
+                let area = Rect::new(0., 0., width, 2.);
+                let view = Camera::new(area, area).with_effect(dim, [strength; 4]);
+                let full = frame.screen.camera();
+                let mut window = frame.graphics.window(INK);
+                window.draw(&world, view);
+                window.draw(&hud, full);
+                Flow::Wait
+            });
+            assert_eq!(stage.painted(), !repeated);
+            let image = stage.picture().unwrap();
+            assert_eq!([1, 2, 3].map(|x| at(&image, x, 1)), expected);
+        }
+    }
+}
+
+#[test]
 fn consecutive_camera_draws_map_blended_pixels_together_on_a_target() {
     let mut stage = stage();
     let g = stage.graphics();
@@ -679,6 +718,10 @@ fn camera_shaders_sample_local_pixels_and_refresh_when_only_params_or_size_chang
         });
         stage.picture().unwrap()
     };
+    // A previously empty draw has no batches to reuse for the camera layer.
+    for _ in 0..2 {
+        assert_eq!(at(&show(&mut stage, &Scene::new()), 2, 1), PAPER);
+    }
     let a = draw(&mut stage, 0.);
     assert_eq!(draw(&mut stage, 0.), a);
     assert!(!stage.painted());

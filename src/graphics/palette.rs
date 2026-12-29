@@ -2,6 +2,7 @@
 //!
 //! Original RGB keys and slot order stay fixed. Edits change the displayed row and
 //! its version, so retained draws can pick up new colors without repacking the atlas.
+//! Cameras and the window share nearest-color grids by palette and distance metric.
 
 use super::{DynamicTexture, Graphics, GraphicsError, Target, Texture};
 use crate::atlas::TextureId;
@@ -300,13 +301,7 @@ impl Graphics {
         if !table.dirty {
             return Ok(());
         }
-        let desc = table.desc();
-        self.backend.create_pictures(
-            slot,
-            desc,
-            desc.width,
-            std::slice::from_ref(&table.pixels),
-        )?;
+        self.backend.update_rows(slot, 0, &table.pixels)?;
         table.dirty = false;
         Ok(())
     }
@@ -364,39 +359,103 @@ fn oklab(rgb: &[u8]) -> Vec3 {
     .as_vec3()
 }
 
-#[derive(Clone, Copy, Default)]
-struct Candidate {
-    at: Vec3,
-    slot: u8,
+/// Candidate coordinates grouped by axis for vectorized distance tests.
+struct Colors {
+    axes: [[f32; 256]; 3],
+    slots: [u8; 256],
+    len: usize,
 }
 
-// The squared-distance difference between two colors is affine in the sample.
-// Its minimum is at a corner. Drop a color only if it loses even there to the
-// center winner. Keep ties in slot order, including on the inclusive cell boundary.
-fn candidates(colors: &[Candidate], low: Vec3, span: Vec3) -> impl Iterator<Item = Candidate> + '_ {
-    let center = low + span * 0.5;
-    let score = |c: Vec3| c.distance_squared(center);
-    let pivot = colors
-        .iter()
-        .min_by_key(|c| score(c.at).to_bits())
-        .unwrap()
-        .at;
-    let best = score(pivot);
-    colors.iter().copied().filter(move |c| {
-        // Keep a small margin for float rounding. RGB scores differ by whole units.
-        c.at.distance_squared(center) - best <= span.dot((c.at - pivot).abs()) + 0.125
-    })
+impl Colors {
+    const NONE: Self = Self {
+        axes: [[0.; 256]; 3],
+        slots: [0; 256],
+        len: 0,
+    };
+
+    fn push(&mut self, at: [f32; 3], slot: u8) {
+        for (axis, value) in self.axes.iter_mut().zip(at) {
+            axis[self.len] = value;
+        }
+        self.slots[self.len] = slot;
+        self.len += 1;
+    }
+
+    fn at(&self, place: usize) -> [f32; 3] {
+        self.axes.each_ref().map(|axis| axis[place])
+    }
+
+    /// Returns candidate indices in palette order, preserving first-slot ties.
+    ///
+    /// The difference of two squared distances is affine, so its minimum over
+    /// a cell is at a corner. Discard a color only if the center winner beats
+    /// it even at the corner most favorable to that color.
+    fn near<'a>(
+        &self,
+        low: Vec3,
+        span: Vec3,
+        scores: &mut [f32; 256],
+        places: &'a mut [u8; 256],
+    ) -> &'a [u8] {
+        let center = low + span * 0.5;
+        let [xs, ys, zs] = self.axes.each_ref().map(|axis| &axis[..self.len]);
+        let scores = &mut scores[..self.len];
+        // Distances are never negative, so their bits sort like the numbers.
+        let mut best = i32::MAX;
+        for i in 0..scores.len() {
+            let (x, y, z) = (xs[i] - center.x, ys[i] - center.y, zs[i] - center.z);
+            scores[i] = x * x + y * y + z * z;
+            best = best.min(scores[i].to_bits() as i32);
+        }
+        let best = f32::from_bits(best as u32);
+        let pivot = scores.iter().position(|&score| score == best).unwrap();
+        let [px, py, pz] = self.at(pivot);
+        for i in 0..scores.len() {
+            let (x, y, z) = ((xs[i] - px).abs(), (ys[i] - py).abs(), (zs[i] - pz).abs());
+            // Keep a small margin for float rounding. RGB scores differ by whole units.
+            let reach = span.x * x + span.y * y + span.z * z + 0.125;
+            scores[i] = scores[i] - best - reach;
+        }
+        let mut count = 0;
+        for (i, &excess) in scores.iter().enumerate() {
+            places[count] = i as u8;
+            count += usize::from(excess <= 0.);
+        }
+        &places[..count]
+    }
 }
 
-// Row zero holds the complete palette. RGB cells store up to 64 colors directly.
-// OKLab uses finer cells with up to 31 slot numbers and three rows of coordinates.
+/// Occupancy of the OKLab grid in `screen.glsl`. For every 24-bit sRGB color,
+/// set bit `L` in entry `a + 16*b` using the shader's clamped cell coordinates.
+/// Skipped cells retain length zero, so rounding into one triggers a full search.
+#[rustfmt::skip]
+const GAMUT: [u16; 256] = [
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x00c0, 0x0080, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x01c0, 0x01c0, 0x01c0, 0x0180, 0x0100, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0300, 0x03e0, 0x03e0, 0x03e0, 0x03c0, 0x0380, 0x0300, 0x0200, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0700, 0x07f0, 0x07f0, 0x07f0, 0x07e0, 0x07c0, 0x0780, 0x0700, 0x0400, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0800, 0x0f80, 0x0ff8, 0x0ff8, 0x0ff0, 0x0ff0, 0x0fe0, 0x0fc0, 0x0f00, 0x0e00, 0x0c00,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x1c00, 0x1fc0, 0x1ffc, 0x1ffc, 0x1ff8, 0x1ff0, 0x1fe0, 0x1fc0, 0x1f80, 0x0e00, 0x0c00,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x3000, 0x3f00, 0x3fe0, 0x3ffe, 0x3ffe, 0x7ffc, 0x7ff8, 0x3ff0, 0x1fc0, 0x1f80, 0x0e00, 0x0400,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x7800, 0xff80, 0xfff0, 0xffff, 0xffff, 0xfffe, 0x7ff8, 0x3ff0, 0x1fc0, 0x0f80, 0x0e00, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x6000, 0x7e00, 0xffc0, 0xfffc, 0xffff, 0xffff, 0xfffe, 0x7ff8, 0x3ff0, 0x1fc0, 0x0f80, 0x0600, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x7800, 0x7f00, 0xfff0, 0xfffc, 0xfffe, 0xfffe, 0x7ffe, 0x3ff8, 0x1ff0, 0x1fc0, 0x0f80, 0x0600, 0x0000,
+    0x0000, 0x0000, 0x6000, 0x7c00, 0x7fc0, 0xfff0, 0xfff0, 0xfff0, 0xfff0, 0x7ff0, 0x3ff0, 0x1fe0, 0x0fc0, 0x0f00, 0x0600, 0x0000,
+    0x0000, 0x0000, 0x7000, 0x7e00, 0x7f80, 0xff80, 0xff80, 0xff80, 0x7f80, 0x3f80, 0x1f80, 0x1f80, 0x0f80, 0x0700, 0x0400, 0x0000,
+    0x0000, 0x0000, 0x7800, 0x7c00, 0x7c00, 0xfc00, 0xfc00, 0xfc00, 0x7c00, 0x3c00, 0x1c00, 0x0c00, 0x0c00, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x6000, 0x6000, 0x6000, 0xe000, 0xe000, 0x6000, 0x2000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+];
+
+/// Packs candidate lists for `screen.glsl`. Row zero holds the full palette for
+/// overflow cells. RGB cells store up to 64 colors directly; OKLab cells index
+/// up to 31 slots whose coordinates occupy rows one through three.
 fn nearest_cells(bytes: &[u8], pixels: &mut [u8], perceptual: bool) {
     pixels[..bytes.len()].copy_from_slice(bytes);
-    let mut colors = [Candidate::default(); 256];
-    let colors = &mut colors[..bytes.len() / 4];
-    for (slot, (c, rgb)) in colors.iter_mut().zip(bytes.chunks_exact(4)).enumerate() {
-        c.slot = slot as u8;
-        c.at = if perceptual {
+    let mut colors = Colors::NONE;
+    for (slot, rgb) in bytes.chunks_exact(4).enumerate() {
+        let at = if perceptual {
             let lab = oklab(rgb);
             // One byte of each component per RGBA8 row, most significant first.
             for (k, v) in lab.to_array().into_iter().enumerate() {
@@ -405,10 +464,11 @@ fn nearest_cells(bytes: &[u8], pixels: &mut [u8], perceptual: bool) {
                     pixels[row * 1024 + slot * 4 + k] = byte;
                 }
             }
-            lab * 256.
+            (lab * 256.).to_array()
         } else {
-            Vec3::new(rgb[0].into(), rgb[1].into(), rgb[2].into())
+            [rgb[0], rgb[1], rgb[2]].map(f32::from)
         };
+        colors.push(at, slot as u8);
     }
     // Concentrate the OKLab grid on the chroma range reachable from sRGB.
     let (side, step, origin, trim) = if perceptual {
@@ -417,42 +477,50 @@ fn nearest_cells(bytes: &[u8], pixels: &mut [u8], perceptual: bool) {
         (8, Vec3::splat(32.), Vec3::ZERO, 1.)
     };
     let half = side / 2;
-    let mut local = [Candidate::default(); 256];
+    let (mut scores, mut places) = ([0.; 256], [0; 256]);
+    let mut local = Colors::NONE;
     for parent in 0..half * half * half {
         let start = IVec3::new(parent % half, parent / half % half, parent / (half * half)) * 2;
-        let mut len = 0;
-        for c in candidates(colors, origin + start.as_vec3() * step, step * 2. - trim) {
-            local[len] = c;
-            len += 1;
+        let cells: [IVec3; 8] = std::array::from_fn(|child| {
+            let child = child as i32;
+            start + IVec3::new(child & 1, (child >> 1) & 1, child >> 2)
+        });
+        let empty = |c: &IVec3| perceptual && GAMUT[(c.y + 16 * c.z) as usize] >> c.x & 1 == 0;
+        if cells.iter().all(empty) {
+            continue;
         }
-        for child in 0..8 {
-            let cell = start + IVec3::new(child & 1, (child >> 1) & 1, child >> 2);
+        local.len = 0;
+        let low = origin + start.as_vec3() * step;
+        for &place in colors.near(low, step * 2. - trim, &mut scores, &mut places) {
+            let place = usize::from(place);
+            local.push(colors.at(place), colors.slots[place]);
+        }
+        for cell in cells {
+            if empty(&cell) {
+                continue;
+            }
             let index = cell.dot(IVec3::new(1, side, side * side)) as usize;
-            let mut list = candidates(&local[..len], origin + cell.as_vec3() * step, step - trim);
+            let low = origin + cell.as_vec3() * step;
+            let list = local.near(low, step - trim, &mut scores, &mut places);
+            let length = |room: usize| {
+                if list.len() <= room {
+                    list.len() as u8
+                } else {
+                    0
+                }
+            };
             if perceptual {
                 let row = &mut pixels[4 * 1024 + 32 * index..][..32];
-                let mut count = 0;
-                for c in list.by_ref().take(31) {
-                    count += 1;
-                    row[count] = c.slot;
+                row[0] = length(31);
+                for (slot, &place) in row[1..].iter_mut().zip(list) {
+                    *slot = local.slots[usize::from(place)];
                 }
-                row[0] = if list.next().is_none() {
-                    count as u8
-                } else {
-                    0
-                };
             } else {
                 let row = &mut pixels[1024 + 256 * index..][..256];
-                let mut count = 0;
-                for c in list.by_ref().take(64) {
-                    row[count * 4..][..3].copy_from_slice(&c.at.to_array().map(|v| v as u8));
-                    count += 1;
+                for (color, &place) in row.chunks_exact_mut(4).zip(list) {
+                    color[..3].copy_from_slice(&local.at(usize::from(place)).map(|v| v as u8));
                 }
-                row[3] = if list.next().is_none() {
-                    count as u8
-                } else {
-                    0
-                };
+                row[3] = length(64);
             }
         }
     }
@@ -564,12 +632,7 @@ impl Graphics {
                 &mut texture.pixels,
                 matches!(mode, ScreenPalette::NearestOklab(_)),
             );
-            self.backend.create_pictures(
-                binding,
-                texture.desc,
-                texture.desc.width,
-                std::slice::from_ref(&texture.pixels),
-            )?;
+            self.backend.update_rows(binding, 0, &texture.pixels)?;
             grid.version = Some(version);
         }
         Ok((

@@ -1,4 +1,10 @@
 //! Immediate, MSB-first monochrome drawing. Coordinates are bitmap pixels, with y increasing down.
+//!
+//! Shapes and blits share a 32-pixel compositor. Callers clip to bitmap bounds;
+//! the compositor combines the drawing clip, stencil and source opacity before
+//! updating the color and mask planes. Padding is never part of a span.
+
+use std::ops::Range;
 
 /// A primitive drawing ink. Pattern rows repeat at the destination origin, not the shape origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +87,120 @@ impl Clone for Plane {
     }
 }
 
+/// MSB-first coverage, saturating at zero and 32 pixels.
+pub(super) fn leading(count: i32) -> u32 {
+    !u32::MAX.checked_shr(count.max(0) as u32).unwrap_or(0)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Planes<'a> {
+    data: &'a [u8],
+    mask: Option<&'a [u8]>,
+    stride: usize,
+}
+
+impl<'a> Planes<'a> {
+    pub(super) fn row(&self, y: i32) -> Row<'a> {
+        let start = y as usize * self.stride;
+        let row = start..start + self.stride;
+        Row {
+            data: &self.data[row.clone()],
+            mask: self.mask.map(|mask| &mask[row]),
+        }
+    }
+}
+
+/// A padded source row. An absent mask means every visible pixel is opaque.
+#[derive(Clone, Copy)]
+pub(super) struct Row<'a> {
+    data: &'a [u8],
+    mask: Option<&'a [u8]>,
+}
+
+impl Row<'_> {
+    /// Reads 32 color and opacity bits starting at any column, including a negative
+    /// one for an unaligned blit. The caller masks off columns outside the source.
+    pub(super) fn bits(&self, at: i32) -> [u32; 2] {
+        let word = |bytes: &[u8; 4]| u64::from(u32::from_be_bytes(*bytes));
+        let shifted = |plane: &[u8]| {
+            if let Ok(only) = plane.try_into() {
+                let moved = word(only).checked_shl(at.wrapping_add(32) as u32);
+                return (moved.unwrap_or(0) >> 32) as u32;
+            }
+            let rest = usize::try_from(at.div_euclid(32)).map(|index| plane.get(index * 4..));
+            let pair = match rest {
+                Ok(Some(rest)) => match (rest.first_chunk(), rest.first_chunk()) {
+                    (Some(both), _) => u64::from_be_bytes(*both),
+                    (_, last) => last.map_or(0, word) << 32,
+                },
+                Err(_) if at > -32 => plane.first_chunk().map_or(0, word),
+                _ => 0,
+            };
+            (pair >> (32 - at.rem_euclid(32))) as u32
+        };
+        [shifted(self.data), self.mask.map_or(u32::MAX, shifted)]
+    }
+
+    /// Wraps at the visible width so row padding never enters a tile or stencil.
+    pub(super) fn repeated(&self, at: i32, width: i32) -> [u32; 2] {
+        let (mut from, mut filled, mut result) = (at.rem_euclid(width), 0, [0; 2]);
+        while filled < 32 {
+            let count = (width - from).min(32);
+            for (all, part) in result.iter_mut().zip(self.bits(from)) {
+                *all |= (part & leading(count)) >> filled;
+            }
+            filled += count;
+            from = 0;
+        }
+        result
+    }
+}
+
+/// Packs noncontiguous samples. Only writable offsets reach the sampler.
+pub(super) fn gather(mut wanted: u32, sample: impl Fn(i32) -> LcdColor) -> [u32; 2] {
+    let [mut color, mut opacity] = [0; 2];
+    while wanted != 0 {
+        let place = wanted.leading_zeros();
+        let bit = 1 << (31 - place);
+        wanted ^= bit;
+        match sample(place as i32) {
+            LcdColor::Clear => {}
+            LcdColor::White => {
+                color |= bit;
+                opacity |= bit;
+            }
+            _ => opacity |= bit,
+        }
+    }
+    [color, opacity]
+}
+
+/// The first of `count` columns from which `holds` stays true, or `count`.
+fn first(count: i32, holds: impl Fn(i32) -> bool) -> i32 {
+    let (mut low, mut high) = (0, count);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if holds(middle) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    low
+}
+
+/// Finds the spans of a symmetric scanline. Both predicates must be monotone
+/// from the left edge to the center so each boundary can be found by bisection.
+fn rim(width: i32, inside: impl Fn(i32) -> bool, hole: impl Fn(i32) -> bool) -> [Range<i32>; 2] {
+    let half = width / 2 + width % 2;
+    let (outer, inner) = (first(half, inside), first(half, hole));
+    if inner == half {
+        // XOR must touch the shared center pixel of an odd-width fill only once.
+        return [outer..width - outer, 0..0];
+    }
+    [outer..inner, width - inner..width - outer]
+}
+
 /// A CPU bitmap. Rows and the start of each plane are four-byte aligned. Writes take effect immediately.
 #[derive(Debug, Clone)]
 pub struct Bitmap {
@@ -153,6 +273,13 @@ impl Bitmap {
     pub fn remove_mask(&mut self) {
         self.mask = None;
     }
+    pub(super) fn planes(&self) -> Planes<'_> {
+        Planes {
+            data: self.data(),
+            mask: self.mask(),
+            stride: self.stride,
+        }
+    }
     fn address(&self, x: i32, y: i32) -> Option<(usize, u8)> {
         if x as u32 >= self.width || y as u32 >= self.height {
             return None;
@@ -170,6 +297,14 @@ impl Bitmap {
             LcdColor::Black
         } else {
             LcdColor::White
+        }
+    }
+    pub(super) fn under(&self, x: f64, y: f64) -> LcdColor {
+        // Reject negative fractions before truncation can map them to pixel zero.
+        if x >= 0. && y >= 0. && x < f64::from(self.width) && y < f64::from(self.height) {
+            self.pixel(x as i32, y as i32)
+        } else {
+            LcdColor::Clear
         }
     }
     /// Draws one pixel, ignoring out-of-bounds coordinates.
@@ -209,6 +344,118 @@ impl Bitmap {
             m[i] |= b;
         }
     }
+
+    fn paint_span(&mut self, y: i32, xs: Range<i32>, color: LcdColor) {
+        self.paint_rows(y..y + 1, xs, color);
+    }
+
+    fn paint_rows(&mut self, ys: Range<i32>, xs: Range<i32>, color: LcdColor) {
+        const FULL: u32 = u32::MAX;
+        match color {
+            LcdColor::Black => self.blit_rows(ys, xs, DrawMode::Copy, |_| |_, _| [0, FULL]),
+            LcdColor::White => self.blit_rows(ys, xs, DrawMode::Copy, |_| |_, _| [FULL; 2]),
+            LcdColor::Xor => self.blit_rows(ys, xs, DrawMode::Xor, |_| |_, _| [FULL; 2]),
+            LcdColor::Pattern(rows) => self.blit_rows(ys, xs, DrawMode::Copy, |y| {
+                let row = (y & 7) as usize;
+                let bits = [rows[row], rows[row + 8]].map(|byte| u32::from_ne_bytes([byte; 4]));
+                move |_, _| bits
+            }),
+            LcdColor::Clear => {
+                // A fully clipped clear must not allocate a mask or change the color plane.
+                let Some(window) = self.state.window(ys, xs) else {
+                    return;
+                };
+                let state = std::mem::take(&mut self.state);
+                for y in window.ys.clone() {
+                    let start = y as usize * self.stride;
+                    let stencil = state.stencil_row(y);
+                    for word in window.words.clone() {
+                        let drawn = window.bits(word) & stencil(word * 32);
+                        if drawn != 0 {
+                            let bytes = &mut self.ensure_mask(true)[start + word as usize * 4..];
+                            let bytes = bytes.first_chunk_mut().expect("a whole word");
+                            *bytes = (u32::from_ne_bytes(*bytes) & !drawn.to_be()).to_ne_bytes();
+                        }
+                    }
+                }
+                self.state = state;
+            }
+        }
+    }
+
+    fn paint_where(
+        &mut self,
+        y: i32,
+        xs: Range<i32>,
+        color: LcdColor,
+        covered: impl Fn(i32) -> bool,
+    ) {
+        let mut start = xs.start;
+        for x in xs.clone() {
+            if !covered(x) {
+                if start < x {
+                    self.paint_span(y, start..x, color);
+                }
+                start = x + 1;
+            }
+        }
+        self.paint_span(y, start..xs.end, color);
+    }
+
+    /// Translates a shape-local span before clipping to the target.
+    fn clipped(&self, x: i32, span: Range<i32>) -> Range<i32> {
+        let column =
+            |at: i32| (i64::from(x) + i64::from(at)).clamp(0, i64::from(self.width)) as i32;
+        column(span.start)..column(span.end)
+    }
+
+    /// Composites an in-bounds rectangle. For each row, the sampler receives a
+    /// word-aligned destination column and a writable mask. Only those bits of
+    /// the returned `[color, opacity]` words participate in the draw mode.
+    pub(super) fn blit_rows<S: Fn(i32, u32) -> [u32; 2]>(
+        &mut self,
+        ys: Range<i32>,
+        xs: Range<i32>,
+        mode: DrawMode,
+        source: impl Fn(i32) -> S,
+    ) {
+        let Some(window) = self.state.window(ys, xs) else {
+            return;
+        };
+        let data = self.data.bytes_mut();
+        let mut mask = self.mask.as_mut().map(Plane::bytes_mut);
+        let words = window.words.start as usize * 4..window.words.end as usize * 4;
+        for y in window.ys.clone() {
+            let start = y as usize * self.stride;
+            let row = start + words.start..start + words.end;
+            let mut mask = mask
+                .as_mut()
+                .map(|mask| mask[row.clone()].chunks_exact_mut(4));
+            let (source, stencil) = (source(y), self.state.stencil_row(y));
+            for (word, bytes) in window.words.clone().zip(data[row].chunks_exact_mut(4)) {
+                let writable = window.bits(word) & stencil(word * 32);
+                let [color, opacity] = source(word * 32, writable);
+                let drawn = opacity & writable;
+                let old = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                let (drawn, ink) = match mode {
+                    DrawMode::Copy => (drawn, color),
+                    DrawMode::WhiteTransparent => (drawn & !color, 0),
+                    DrawMode::BlackTransparent => (drawn & color, u32::MAX),
+                    DrawMode::FillWhite => (drawn, u32::MAX),
+                    DrawMode::FillBlack => (drawn, 0),
+                    DrawMode::Xor => (drawn & color, !old),
+                    DrawMode::Nxor => (drawn & !color, !old),
+                    DrawMode::Inverted => (drawn, !color),
+                };
+                bytes.copy_from_slice(&(old & !drawn | ink & drawn).to_be_bytes());
+                if let Some(bytes) = mask.as_mut().and_then(Iterator::next) {
+                    let old = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                    bytes.copy_from_slice(&(old | drawn).to_be_bytes());
+                }
+            }
+        }
+    }
+
     /// Fills the entire bitmap, independent of the drawing offset, clip and stencil.
     /// Solid clears reset an existing mask to fully opaque.
     pub fn clear(&mut self, color: LcdColor) {
@@ -236,11 +483,8 @@ impl Bitmap {
         if xs.is_empty() {
             return;
         }
-        for yy in y.max(0)..y.saturating_add(h).min(self.height as i32) {
-            for xx in xs.clone() {
-                self.paint_pixel(xx, yy, color);
-            }
-        }
+        let ys = y.max(0)..y.saturating_add(h).min(self.height as i32);
+        self.paint_rows(ys, xs, color);
     }
 
     /// Draws the one-pixel inset border, painting each corner just once (including for XOR).
@@ -306,18 +550,26 @@ impl Bitmap {
             }
             let major = u64::from(c.abs_diff(a));
             let minor = u64::from(d.abs_diff(b));
-            for t in a.max(0)..=c.min(limit as i32 - 1) {
-                let displacement = (u64::from(t.abs_diff(a)) * minor + major / 2) / major;
-                let q = (i64::from(b)
-                    + if b <= d {
-                        displacement as i64
-                    } else {
-                        -(displacement as i64)
-                    }) as i32;
+            let (start, end) = (a.max(0), c.min(limit as i32 - 1));
+            if minor == 0 && !steep {
+                if (0..self.height as i32).contains(&b) {
+                    self.paint_span(b, start..end + 1, color);
+                }
+                return;
+            }
+            let moved = u64::from(start.abs_diff(a)) * minor + major / 2;
+            let (mut displacement, mut rest) = ((moved / major) as i64, moved % major);
+            for t in start..=end {
+                let q = (i64::from(b) + if b <= d { displacement } else { -displacement }) as i32;
                 if steep {
                     self.paint_pixel(q, t, color);
                 } else {
                     self.paint_pixel(t, q, color);
+                }
+                rest += minor;
+                if rest >= major {
+                    rest -= major;
+                    displacement += 1;
                 }
             }
             return;
@@ -334,19 +586,27 @@ impl Bitmap {
         let dy = f64::from(y2) - f64::from(y1);
         let length2 = dx * dx + dy * dy;
         let reach = radius * length2.sqrt();
-        let xs = x1.min(x2).saturating_sub(pad).max(0)
-            ..=x1.max(x2).saturating_add(pad).min(self.width as i32 - 1);
-        if xs.is_empty() {
+        let low = x1.min(x2).saturating_sub(pad).max(0);
+        let high = x1.max(x2).saturating_add(pad).min(self.width as i32 - 1);
+        if low > high {
             return;
         }
         for y in y1.min(y2).saturating_sub(pad).max(0)
             ..=y1.max(y2).saturating_add(pad).min(self.height as i32 - 1)
         {
-            for x in xs.clone() {
+            let v = f64::from(y) - f64::from(y1) - shift;
+            // Bound the stroke by its perpendicular distance, allowing one pixel for rounding.
+            let (mut start, mut end) = (low, high);
+            if dy != 0. {
+                let middle = f64::from(x1) + shift + v * dx / dy;
+                let half = reach / dy.abs() + 1.;
+                start = start.max((middle - half).floor() as i32);
+                end = end.min((middle + half).ceil() as i32);
+            }
+            self.paint_where(y, start..end + 1, color, |x| {
                 let u = f64::from(x) - f64::from(x1) - shift;
-                let v = f64::from(y) - f64::from(y1) - shift;
                 let along = u * dx + v * dy;
-                let covered = match cap {
+                match cap {
                     LineCap::Round => {
                         let t = if length2 == 0. {
                             0.
@@ -363,11 +623,8 @@ impl Bitmap {
                             && along <= length2 + extension
                             && (u * dy - v * dx).abs() <= reach
                     }
-                };
-                if covered {
-                    self.paint_pixel(x, y, color);
                 }
-            }
+            });
         }
     }
 
@@ -434,29 +691,47 @@ impl Bitmap {
         let full = delta.abs() >= 360.;
         let start = f64::from(start).rem_euclid(360.);
         let sweep = delta.rem_euclid(360.);
+        // Signed distance is positive clockwise from the ray.
+        let side = |angle: f64| {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            move |u: f64, v: f64| u * cos + v * sin
+        };
+        let (from_start, from_end) = (side(start), side(start + sweep));
         let (rx, ry) = (f64::from(w) / 2., f64::from(h) / 2.);
         let (ix, iy) = (rx - f64::from(width), ry - f64::from(width));
-        let xs = x.max(0)..x.saturating_add(w).min(self.width as i32);
-        if xs.is_empty() {
+        if x.max(0) >= x.saturating_add(w).min(self.width as i32) {
             return;
         }
         for yy in y.max(0)..y.saturating_add(h).min(self.height as i32) {
             let v = f64::from(yy) + 0.5 - f64::from(y) - ry;
-            for xx in xs.clone() {
-                let u = f64::from(xx) + 0.5 - f64::from(x) - rx;
-                if (u / rx).powi(2) + (v / ry).powi(2) > 1. {
+            let covers = |column: i32, across: f64, down: f64| {
+                let u = f64::from(column) + 0.5 - rx;
+                (u / across).powi(2) + (v / down).powi(2) <= 1.
+            };
+            let spans = rim(
+                w,
+                |column| covers(column, rx, ry),
+                |column| width != 0 && ix > 0. && iy > 0. && covers(column, ix, iy),
+            );
+            for xs in spans.map(|span| self.clipped(x, span)) {
+                if full {
+                    self.paint_span(yy, xs, color);
                     continue;
                 }
-                if width != 0 && ix > 0. && iy > 0. && (u / ix).powi(2) + (v / iy).powi(2) <= 1. {
-                    continue;
-                }
-                if !full
-                    && (u != 0. || v != 0.)
-                    && (u.atan2(-v).to_degrees() - start).rem_euclid(360.) > sweep
-                {
-                    continue;
-                }
-                self.paint_pixel(xx, yy, color);
+                self.paint_where(yy, xs, color, |xx| {
+                    let u = f64::from(xx) + 0.5 - f64::from(x) - rx;
+                    let (first, last) = (from_start(u, v), from_end(u, v));
+                    if first.abs().min(last.abs()) <= 1e-9 * (u.abs() + v.abs()) {
+                        // Near a boundary, test the angle directly to keep both endpoints inclusive.
+                        return (u == 0. && v == 0.)
+                            || (u.atan2(-v).to_degrees() - start).rem_euclid(360.) <= sweep;
+                    }
+                    if sweep <= 180. {
+                        first > 0. && last < 0.
+                    } else {
+                        first > 0. || last < 0.
+                    }
+                });
             }
         }
     }
@@ -496,8 +771,7 @@ impl Bitmap {
             return;
         }
         let [x, y] = self.to_target(x, y);
-        let xs = x.max(0)..x.saturating_add(w).min(self.width as i32);
-        if xs.is_empty() {
+        if x.max(0) >= x.saturating_add(w).min(self.width as i32) {
             return;
         }
         let r = f64::from(radius.max(0)).min(f64::from(w.min(h)) / 2.);
@@ -512,12 +786,13 @@ impl Bitmap {
         for yy in y.max(0)..y.saturating_add(h).min(self.height as i32) {
             let v = f64::from(yy) - f64::from(y) + 0.5;
             let b = v.min(f64::from(h) - v);
-            for xx in xs.clone() {
-                let u = f64::from(xx) - f64::from(x) + 0.5;
-                let a = u.min(f64::from(w) - u);
-                if inside(a, b, 0.) && (width == 0 || !inside(a, b, f64::from(width))) {
-                    self.paint_pixel(xx, yy, color);
-                }
+            let spans = rim(
+                w,
+                |column| inside(f64::from(column) + 0.5, b, 0.),
+                |column| width != 0 && inside(f64::from(column) + 0.5, b, f64::from(width)),
+            );
+            for xs in spans.map(|span| self.clipped(x, span)) {
+                self.paint_span(yy, xs, color);
             }
         }
     }
@@ -539,16 +814,18 @@ impl Bitmap {
             return;
         }
         let (mut low, mut high) = (i32::MAX, i32::MIN);
-        let points: Vec<_> = points.iter().map(|&(x, y)| self.to_target(x, y)).collect();
-        for &[_, y] in &points {
+        let offset = self.to_target(0, 0);
+        let corner =
+            |&(x, y): &(i32, i32)| [x.saturating_add(offset[0]), y.saturating_add(offset[1])];
+        for [_, y] in points.iter().map(corner) {
             low = low.min(y);
             high = high.max(y);
         }
         let mut crossings = Vec::new();
         for y in low.max(0)..high.min(self.height as i32) {
             crossings.clear();
-            let mut prev = points[points.len() - 1];
-            for &next in &points {
+            let mut prev = corner(&points[points.len() - 1]);
+            for next in points.iter().map(corner) {
                 if (prev[1] <= y) != (next[1] <= y) {
                     let (a, b, dir) = if prev[1] < next[1] {
                         (prev, next, 1isize)
@@ -556,11 +833,19 @@ impl Bitmap {
                         (next, prev, -1)
                     };
                     // First column whose center is on or beyond the intersection: ceil(x_intersection - 1/2).
-                    let dy = i128::from(b[1]) - i128::from(a[1]);
-                    let dx = i128::from(b[0]) - i128::from(a[0]);
-                    let n = (2 * (i128::from(y) - i128::from(a[1])) + 1) * dx - dy;
-                    let col = i128::from(a[0]) - (-n).div_euclid(2 * dy);
-                    crossings.push((col.clamp(0, i128::from(self.width)) as i32, dir));
+                    let dy = i64::from(b[1]) - i64::from(a[1]);
+                    let dx = i64::from(b[0]) - i64::from(a[0]);
+                    let halves = 2 * (i64::from(y) - i64::from(a[1])) + 1;
+                    // An edge spanning the full i32 range can overflow the 64-bit numerator.
+                    let back = match halves.checked_mul(dx).and_then(|n| dy.checked_sub(n)) {
+                        Some(n) => n.div_euclid(2 * dy),
+                        None => {
+                            let n = i128::from(dy) - i128::from(halves) * i128::from(dx);
+                            n.div_euclid(2 * i128::from(dy)) as i64
+                        }
+                    };
+                    let col = i64::from(a[0]) - back;
+                    crossings.push((col.clamp(0, i64::from(self.width)) as i32, dir));
                 }
                 prev = next;
             }
@@ -571,39 +856,12 @@ impl Bitmap {
                     PolygonFillRule::EvenOdd => winding % 2 != 0,
                     PolygonFillRule::NonZero => winding != 0,
                 } {
-                    for x in left..right {
-                        self.paint_pixel(x, y, color);
-                    }
+                    self.paint_span(y, left..right, color);
                 }
                 winding += delta;
                 left = right;
             }
         }
-    }
-
-    pub(super) fn blit_pixel(&mut self, x: i32, y: i32, src: LcdColor, mode: DrawMode) {
-        use LcdColor::{Black, White, Xor};
-        if src == LcdColor::Clear {
-            return;
-        }
-        let ink = match mode {
-            DrawMode::Copy => src,
-            DrawMode::FillBlack => Black,
-            DrawMode::FillWhite => White,
-            DrawMode::WhiteTransparent if src == Black => Black,
-            DrawMode::BlackTransparent if src == White => White,
-            DrawMode::Xor if src == White => Xor,
-            DrawMode::Nxor if src == Black => Xor,
-            DrawMode::Inverted => {
-                if src == White {
-                    Black
-                } else {
-                    White
-                }
-            }
-            _ => return,
-        };
-        self.paint_pixel(x, y, ink);
     }
 
     /// Blits from the source bitmap immediately, placing its top-left corner at `(x, y)`.
@@ -613,18 +871,26 @@ impl Bitmap {
         if xs.is_empty() {
             return;
         }
-        for yy in y.max(0)..y.saturating_add(src.height as i32).min(self.height as i32) {
-            let mut sy = yy - y;
-            if matches!(flip, BitmapFlip::Y | BitmapFlip::XY) {
-                sy = src.height as i32 - 1 - sy;
-            }
-            for xx in xs.clone() {
-                let mut sx = xx - x;
-                if matches!(flip, BitmapFlip::X | BitmapFlip::XY) {
-                    sx = src.width as i32 - 1 - sx;
-                }
-                self.blit_pixel(xx, yy, src.pixel(sx, sy), mode);
-            }
+        let ys = y.max(0)..y.saturating_add(src.height as i32).min(self.height as i32);
+        let planes = src.planes();
+        let row = |yy| {
+            planes.row(if matches!(flip, BitmapFlip::Y | BitmapFlip::XY) {
+                src.height as i32 - 1 - (yy - y)
+            } else {
+                yy - y
+            })
+        };
+        if matches!(flip, BitmapFlip::X | BitmapFlip::XY) {
+            let last = src.width as i32 - 32;
+            self.blit_rows(ys, xs, mode, |yy| {
+                let row = row(yy);
+                move |xx, _| row.bits(last - (xx - x)).map(u32::reverse_bits)
+            });
+        } else {
+            self.blit_rows(ys, xs, mode, |yy| {
+                let row = row(yy);
+                move |xx, _| row.bits(xx - x)
+            });
         }
     }
 
@@ -657,13 +923,33 @@ impl Bitmap {
         if xs.is_empty() {
             return;
         }
-        for yy in extent(y, h, at[1], src.height, self.height) {
+        let ys = extent(y, h, at[1], src.height, self.height);
+        let planes = src.planes();
+        self.blit_rows(ys, xs, mode, |yy| {
             let sy = (i64::from(y) + (i64::from(yy) - i64::from(at[1])) / scale) as i32;
-            for xx in xs.clone() {
-                let sx = (i64::from(x) + (i64::from(xx) - i64::from(at[0])) / scale) as i32;
-                self.blit_pixel(xx, yy, src.pixel(sx, sy), mode);
+            let row = planes.row(sy);
+            move |xx, _| {
+                let from = i64::from(xx) - i64::from(at[0]);
+                if scale == 1 {
+                    return row.bits((i64::from(x) + from) as i32);
+                }
+                // A clipped word can start partway through a magnified texel.
+                let first = from.div_euclid(scale);
+                let mut texels = row.bits((i64::from(x) + first) as i32);
+                let mut start = first * scale - from;
+                let mut result = [0; 2];
+                while start < 32 {
+                    let end = start + scale;
+                    let run = leading(end.min(32) as i32) & !leading(start.max(0) as i32);
+                    for (all, texels) in result.iter_mut().zip(&mut texels) {
+                        *all |= if *texels >> 31 == 0 { 0 } else { run };
+                        *texels <<= 1;
+                    }
+                    start = end;
+                }
+                result
             }
-        }
+        });
     }
 
     /// Nearest-neighbor affine blit. The fractional source anchor (`0.5, 0.5` for center)
@@ -722,15 +1008,19 @@ impl Bitmap {
         if xs.is_empty() {
             return;
         }
-        for yy in (top.floor() as i32).max(0)..(bottom.ceil() as i32).min(self.height as i32) {
+        let ys = (top.floor() as i32).max(0)..(bottom.ceil() as i32).min(self.height as i32);
+        self.blit_rows(ys, xs, mode, |yy| {
             let v = f64::from(yy) + 0.5 - f64::from(y);
-            for xx in xs.clone() {
-                let u = f64::from(xx) + 0.5 - f64::from(x);
-                let px = ((u * cos + v * sin) / sx + ax).floor() as i32;
-                let py = ((-u * sin + v * cos) / sy + ay).floor() as i32;
-                self.blit_pixel(xx, yy, src.pixel(px, py), mode);
+            move |xx, wanted| {
+                gather(wanted, |i| {
+                    let u = f64::from(xx + i) + 0.5 - f64::from(x);
+                    src.under(
+                        (u * cos + v * sin) / sx + ax,
+                        (-u * sin + v * cos) / sy + ay,
+                    )
+                })
             }
-        }
+        });
     }
 }
 

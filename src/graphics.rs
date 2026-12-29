@@ -17,6 +17,7 @@ use crate::scene::{Run, RunKind, Tape, BLOCK};
 use crate::{Atlas, AtlasBuilder, Camera, Color, Effect, Image, Rect, Region, Scene};
 use glam::{Vec2, Vec4};
 use std::fmt;
+use std::ops::Range;
 
 /// Owns textures, palettes, render targets and effects for one game or test stage.
 ///
@@ -30,7 +31,7 @@ use std::fmt;
 pub struct Graphics {
     backend: Box<dyn Backend>,
     textures: Vec<Texture>,
-    /// Invalidates cached draws when a texture slot is assigned or freed.
+    /// Invalidates cached scene bindings when a game-visible texture is added or removed.
     changes: u32,
     /// Slots freed this frame but still available to pending draws.
     doomed: Vec<TextureSlot>,
@@ -128,8 +129,11 @@ impl Surface {
         lens.offset -= Vec2::new(x as f32, y as f32);
         lens.edges = [0, 0, w, h];
         if !consecutive || self.layers[self.used - 1].camera != camera {
-            let batch = self.next.composite([x, y, w, h]);
-            self.next.sign(None);
+            let batch = self.next.keep_composite([x, y, w, h]).unwrap_or_else(|| {
+                let batch = self.next.composite([x, y, w, h]);
+                self.next.sign(None);
+                batch
+            });
             if self.used == self.layers.len() {
                 self.layers.push(Layer {
                     camera,
@@ -190,13 +194,11 @@ impl Recording {
         batch.count = 1;
         batch.texture = Some(input);
         batch.palette = palette;
-        batch.kind = match effect {
-            Some((effect, params)) => {
-                self.params[batch.params as usize] = params;
-                Kind::Effect(effect.0)
-            }
-            None => Kind::Instances,
-        };
+        let (kind, params) = effect.map_or((Kind::Instances, [0.; 4]), |(effect, params)| {
+            (Kind::Effect(effect.0), params)
+        });
+        batch.kind = kind;
+        self.params[batch.params as usize] = params;
     }
 }
 
@@ -432,25 +434,27 @@ impl Graphics {
                 actual: rgba.len(),
             });
         }
-        self.write_dynamic_texture(texture, |pixels| crate::atlas::premultiply(rgba, pixels))
+        let rows = 0..texture.desc.height as usize;
+        self.write_dynamic_texture(texture, rows, |pixels| {
+            crate::atlas::premultiply(rgba, pixels);
+        })
     }
 
-    /// Writes premultiplied pixels directly into reusable upload storage.
+    /// Exposes only the requested rows of the staging buffer. Retained scenes
+    /// see the new texture version after the upload succeeds.
     pub(crate) fn write_dynamic_texture(
         &mut self,
         texture: &mut DynamicTexture,
+        rows: Range<usize>,
         write: impl FnOnce(&mut [u8]),
     ) -> Result<(), GraphicsError> {
         let slot = self
             .slot(texture.region.texture)
             .ok_or(GraphicsError::TextureGone)?;
-        write(&mut texture.pixels);
-        self.backend.create_pictures(
-            slot,
-            texture.desc,
-            texture.desc.width,
-            std::slice::from_ref(&texture.pixels),
-        )?;
+        let stride = texture.desc.width as usize * 4;
+        let pixels = &mut texture.pixels[rows.start * stride..rows.end * stride];
+        write(pixels);
+        self.backend.update_rows(slot, rows.start as u32, pixels)?;
         self.textures[slot as usize].version += 1;
         Ok(())
     }
@@ -677,6 +681,7 @@ impl Graphics {
     }
 
     fn paint(&mut self, window: Option<Attachment>) -> Result<bool, GraphicsError> {
+        let changes = self.changes;
         self.glyphs.upload(&mut *self.backend)?;
         let composition = window
             .map(|onto| self.window_attachment(onto))
@@ -699,6 +704,8 @@ impl Graphics {
         if begun {
             self.backend.end();
         }
+        // Scenes cannot reference the private targets and grids allocated during submission.
+        self.changes = changes;
         result
     }
 
@@ -733,6 +740,8 @@ impl Graphics {
             self.paint_layer(layer, &mut surface.next, begun, snapshot)?;
         }
         if !snapshot && surface.valid && surface.next.matches(&surface.shown) {
+            // Equal pixels can have newer scene keys. Retain those keys for the next frame.
+            std::mem::swap(&mut surface.next, &mut surface.shown);
             return Ok(false);
         }
         if !std::mem::replace(begun, true) {

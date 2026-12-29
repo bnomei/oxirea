@@ -333,8 +333,8 @@ fn rejected_upload_does_not_claim_the_texture_slot() {
     let larger = TextureDesc { height: 2, ..desc };
     gl.create_pictures(0, larger, 1, &rows).unwrap();
     // A rejected update must leave the existing allocation usable.
-    assert!(gl.create_pictures(0, larger, 1, &[vec![0; 12]]).is_err());
-    gl.create_pictures(0, larger, 1, &rows).unwrap();
+    assert!(gl.update_rows(0, 1, &[0; 8]).is_err());
+    gl.update_rows(0, 1, &[0; 4]).unwrap();
 }
 
 impl Backend for Gl {
@@ -349,17 +349,7 @@ impl Backend for Gl {
         stride: u32,
         pages: &[Vec<u8>],
     ) -> Result<(), BackendError> {
-        let existing = self.textures.get(slot as usize).and_then(Option::as_ref);
-        let id = if let Some(texture) = existing {
-            // A dynamic picture keeps its original dimensions, sampler and storage.
-            unsafe {
-                self.gl
-                    .bind_texture(glow::TEXTURE_2D_ARRAY, Some(texture.id))
-            };
-            texture.id
-        } else {
-            self.allocate(desc)?
-        };
+        let id = self.allocate(desc)?;
         let row = stride as usize * 4;
         unsafe {
             let gl = &self.gl;
@@ -382,13 +372,8 @@ impl Backend for Gl {
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
         }
         if let Err(error) = self.check("uploading pictures") {
-            if existing.is_none() {
-                unsafe { self.gl.delete_texture(id) };
-            }
+            unsafe { self.gl.delete_texture(id) };
             return Err(error);
-        }
-        if existing.is_some() {
-            return Ok(());
         }
         self.put(
             slot,
@@ -399,6 +384,35 @@ impl Backend for Gl {
             },
         );
         Ok(())
+    }
+
+    fn update_rows(
+        &mut self,
+        slot: TextureSlot,
+        top: u32,
+        pixels: &[u8],
+    ) -> Result<(), BackendError> {
+        let texture = self.textures[slot as usize].as_ref().expect("a live slot");
+        let width = texture.desc.width as usize;
+        // SAFETY: The caller supplies complete RGBA8 rows from this slot's staging buffer.
+        unsafe {
+            let kind = glow::TEXTURE_2D_ARRAY;
+            self.gl.bind_texture(kind, Some(texture.id));
+            self.gl.tex_sub_image_3d(
+                kind,
+                0,
+                0,
+                top as i32,
+                0,
+                width as i32,
+                (pixels.len() / (width * 4)) as i32,
+                1,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(pixels)),
+            );
+        }
+        self.check("updating a picture")
     }
 
     fn create_target(&mut self, slot: TextureSlot, desc: TextureDesc) -> Result<(), BackendError> {

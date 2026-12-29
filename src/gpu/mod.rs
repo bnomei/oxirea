@@ -119,7 +119,7 @@ pub(crate) enum Kind {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TextureUse {
     pub slot: TextureSlot,
-    /// Grows whenever a render target is painted again.
+    /// Tracks target repaints, picture uploads and palette edits independently of geometry.
     pub version: u64,
 }
 
@@ -201,6 +201,21 @@ impl Recording {
         same
     }
 
+    /// Reuses the camera quad for an unchanged viewport. Submission must still
+    /// bind the current image, palette and shader parameters.
+    pub(crate) fn keep_composite(&mut self, scissor: [u32; 4]) -> Option<usize> {
+        let draw = self
+            .draws
+            .get(self.kept)
+            .filter(|draw| draw.source.is_none())?;
+        let batch = draw.batches.checked_sub(1)?;
+        if self.batches[batch].scissor != scissor {
+            return None;
+        }
+        self.kept += 1;
+        Some(batch)
+    }
+
     /// Checks for this scene edition regardless of camera.
     pub(crate) fn has(&self, scene: Edition) -> bool {
         self.draws
@@ -221,8 +236,7 @@ impl Recording {
         }
     }
 
-    /// Saves a draw boundary. A composite has no scene key, so reuse of the
-    /// unchanged prefix must stop there even if both recordings contain one.
+    /// Saves the buffer lengths and final batch needed to truncate a later frame here.
     pub(crate) fn sign(&mut self, source: Option<Source>) {
         self.draws.push(Draw {
             source,
@@ -235,16 +249,19 @@ impl Recording {
         self.kept = self.draws.len();
     }
 
-    /// Checks whether repainting can be skipped. Matching sources imply identical draw data,
-    /// but batches still need comparison because textures and palettes change independently.
-    /// The remaining draw data must match byte for byte, including NaN bit patterns.
+    /// Skips geometry and sprite parameters for the matching scene prefix.
+    /// Composite parameters are bound at submission and must still match bitwise.
+    /// Batches track independent changes to viewports, textures and palettes.
     pub(crate) fn matches(&self, other: &Self) -> bool {
+        let (mut instances, mut vertices, mut params) = (0, 0, 0);
         let both = self.draws.iter().zip(&other.draws);
-        let alike =
-            both.take_while(|(draw, other)| draw.source.is_some() && draw.source == other.source);
-        let (instances, vertices, params) = alike.last().map_or((0, 0, 0), |(draw, _)| {
-            (draw.instances, draw.vertices, draw.params)
-        });
+        for (draw, _) in both.take_while(|(draw, other)| draw.source == other.source) {
+            let bound = params..draw.params;
+            if draw.source.is_none() && !same(&self.params[bound.clone()], &other.params[bound]) {
+                return false;
+            }
+            (instances, vertices, params) = (draw.instances, draw.vertices, draw.params);
+        }
         self.size == other.size
             && self.clear == other.clear
             && self.glyphs == other.glyphs
@@ -313,16 +330,24 @@ pub(crate) trait Backend {
     /// Longest texture edge in pixels.
     fn max_texture_size(&self) -> u32;
 
-    /// Uploads RGBA8 pages (premultiplied colors, indexed texels or palette data).
-    /// Rows have `stride` pixels. Short pages in a new slot leave the tail transparent.
-    /// An occupied slot accepts one full page of the original size, replacing its
-    /// pixels in submission order without replacing its storage.
+    /// Allocates a free slot and uploads RGBA8 pages (colors, indices or palette data).
+    /// Rows have `stride` pixels. Short pages leave the tail transparent.
     fn create_pictures(
         &mut self,
         slot: TextureSlot,
         desc: TextureDesc,
         stride: u32,
         pages: &[Vec<u8>],
+    ) -> Result<(), BackendError>;
+
+    /// Updates an existing single-page texture in submission order. `pixels`
+    /// contains tightly packed, full-width RGBA8 rows starting at `top`.
+    /// The allocation and all rows outside the update remain unchanged.
+    fn update_rows(
+        &mut self,
+        slot: TextureSlot,
+        top: u32,
+        pixels: &[u8],
     ) -> Result<(), BackendError>;
 
     /// Creates a transparent picture that can also be painted onto.

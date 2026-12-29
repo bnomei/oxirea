@@ -20,6 +20,10 @@ impl Backend for Blind {
         Ok(())
     }
 
+    fn update_rows(&mut self, _: TextureSlot, _: u32, _: &[u8]) -> Result<(), BackendError> {
+        Ok(())
+    }
+
     fn create_target(&mut self, _: TextureSlot, _: TextureDesc) -> Result<(), BackendError> {
         Ok(())
     }

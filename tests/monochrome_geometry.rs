@@ -24,6 +24,21 @@ fn empty_and_offscreen_shapes_leave_both_planes_untouched() {
 }
 
 #[test]
+fn shapes_beside_a_very_tall_bitmap_return_without_visiting_its_rows() {
+    let mut b = Bitmap::new(0, i32::MAX as u32, Black);
+    let h = i32::MAX;
+    b.fill_rect(0, 0, 9, h, White);
+    b.fill_ellipse(0, 0, 9, h, White);
+    b.draw_ellipse(-9, 0, 9, h, 2, White);
+    b.fill_ellipse_pie(0, 0, 9, h, 10., 200., White);
+    b.fill_round_rect(0, 0, 9, h, 3, White);
+    b.draw_round_rect(-9, 0, 9, h, 3, 2, White);
+    b.draw_line(0, 0, 0, h, 5, White);
+    b.fill_polygon(&[(0, 0), (9, 0), (9, h), (0, h)], White);
+    assert!(b.data().is_empty());
+}
+
+#[test]
 fn thin_strokes_cover_endpoints_and_degenerate_borders_once() {
     let mut b = Bitmap::new(5, 5, Black);
     b.draw_line(1, 4, 3, 0, 1, Xor);
@@ -117,6 +132,12 @@ fn arc_wraps_across_north_and_sector_uses_physical_rays() {
     }
     for p in [(9, 1), (7, 0), (8, 5)] {
         assert_eq!(b.pixel(p.0, p.1), Black);
+    }
+    b.clear(Black);
+    b.fill_ellipse_pie(0, 0, 15, 9, 90., 0., Xor);
+    assert_eq!(b.pixel(9, 2), Black);
+    for (x, y) in [(5, 2), (5, 6), (9, 6), (7, 0), (14, 4)] {
+        assert_eq!(b.pixel(x, y), White);
     }
     b.clear(Black);
     b.fill_ellipse_pie(0, 0, 15, 9, 0., 0., Xor);

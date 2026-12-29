@@ -292,11 +292,13 @@ impl Metal {
             .ok_or_else(|| lacking("memory left"))
     }
 
-    /// Queues a page upload after prior submissions from a populated staging buffer.
+    /// Copies from staging offset zero to destination row `top` in queue order.
+    /// The staging buffer cannot be overwritten until the returned commands finish.
     fn upload(
         &self,
         onto: &ProtocolObject<dyn MTLTexture>,
         page: usize,
+        top: usize,
         height: usize,
         stride: usize,
         buffer: &ProtocolObject<dyn MTLBuffer>,
@@ -308,7 +310,7 @@ impl Metal {
         unsafe {
             blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                 buffer, 0, stride, stride * height, size(onto.width(), height),
-                onto, page, 0, origin(0, 0),
+                onto, page, 0, origin(0, top),
             );
         }
         blit.endEncoding();
@@ -500,33 +502,41 @@ impl Backend for Metal {
     ) -> Result<(), BackendError> {
         autoreleasepool(|_| {
             let (height, stride) = (desc.height as usize, stride as usize * 4);
-            if let Some(existing) = self
-                .textures
-                .get_mut(slot as usize)
-                .and_then(Option::as_mut)
-            {
-                let texture = existing.texture.clone();
-                let buffer = match existing.upload.take() {
-                    Some((buffer, previous)) => {
-                        previous.waitUntilCompleted();
-                        buffer
-                    }
-                    None => self.buffer(stride * height)?,
-                };
-                copy(&pages[0], &buffer, 0);
-                let commands = self.upload(&texture, 0, height, stride, &buffer)?;
-                self.textures[slot as usize].as_mut().unwrap().upload = Some((buffer, commands));
-                return Ok(());
-            }
             let texture = texture(&self.device, desc, MTLTextureUsage::ShaderRead)?;
             for page in 0..desc.layers as usize {
                 let texels = pages.get(page).map_or(&[][..], Vec::as_slice);
                 let texels = &texels[..texels.len().min(stride * height)];
                 let buffer = self.buffer(stride * height)?;
                 copy(texels, &buffer, 0);
-                self.upload(&texture, page, height, stride, &buffer)?;
+                self.upload(&texture, page, 0, height, stride, &buffer)?;
             }
             self.put(slot, texture, desc);
+            Ok(())
+        })
+    }
+
+    fn update_rows(
+        &mut self,
+        slot: TextureSlot,
+        top: u32,
+        pixels: &[u8],
+    ) -> Result<(), BackendError> {
+        autoreleasepool(|_| {
+            let existing = self.textures[slot as usize].as_mut().expect("a live slot");
+            let texture = existing.texture.clone();
+            let stride = existing.desc.width as usize * 4;
+            let whole = stride * existing.desc.height as usize;
+            let buffer = match existing.upload.take() {
+                Some((buffer, previous)) => {
+                    previous.waitUntilCompleted();
+                    buffer
+                }
+                None => self.buffer(whole)?,
+            };
+            copy(pixels, &buffer, 0);
+            let rows = pixels.len() / stride;
+            let commands = self.upload(&texture, 0, top as usize, rows, stride, &buffer)?;
+            self.textures[slot as usize].as_mut().unwrap().upload = Some((buffer, commands));
             Ok(())
         })
     }

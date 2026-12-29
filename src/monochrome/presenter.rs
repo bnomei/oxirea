@@ -1,4 +1,4 @@
-//! Presents a packed one-bit display without changing its pixels or rebuilding its scene.
+//! Expands packed one-bit frames into a retained display texture and fits it to the window.
 
 use crate::graphics::DynamicTexture;
 use crate::{
@@ -181,9 +181,10 @@ fn source_coordinate(
 
 /// Presents a fixed-size packed frame as one nearest-filtered sprite.
 ///
-/// Keep the presenter across frames. A change to visible bits, the sampling
-/// transform or the pixel encoding triggers a new upload. Resizing the window
-/// or editing the bound palette leaves the frame texture intact.
+/// Keep the presenter across frames. For upright frames, only the range from
+/// the first changed row through the last is uploaded. Resampling or changing
+/// the transform or encoding requires a full update. Resizing the window and
+/// editing the bound palette leave the frame texture intact.
 pub struct FramePresenter {
     size: [u32; 2],
     fit: PixelFit,
@@ -195,7 +196,9 @@ pub struct FramePresenter {
     bound: Option<Palette>,
     texture: DynamicTexture,
     scene: Scene,
-    /// The last successfully uploaded visible bits, excluding row padding.
+    /// Scratch map from display columns to source columns. `None` marks a border.
+    columns: Vec<Option<usize>>,
+    /// Packed rows from the last successful upload, without whole padding bytes.
     previous: Vec<u8>,
 }
 
@@ -220,6 +223,7 @@ impl FramePresenter {
             bound: None,
             texture,
             scene: Scene::new(),
+            columns: Vec::new(),
             previous: Vec::with_capacity(width.div_ceil(8) as usize * height as usize),
         })
     }
@@ -271,43 +275,65 @@ impl FramePresenter {
             }
             self.bound = self.palette;
         }
-        let colors = if self.palette.is_some() {
-            [[0, 255, 255, 0], [1, 255, 255, 0]]
-        } else {
-            [Color::BLACK.bytes(), Color::WHITE.bytes()]
-        };
-        let rows = bits.chunks_exact(stride).map(|row| &row[..visible]);
-        let last_mask = 0xffu8 << ((8 - width % 8) % 8);
         let t = self.transform;
-        if t != self.previous_transform
-            || self.previous.is_empty()
-            || rows
-                .clone()
-                .zip(self.previous.chunks_exact(visible))
-                .any(|(a, b)| {
-                    a[..visible - 1] != b[..visible - 1]
-                        || (a[visible - 1] ^ b[visible - 1]) & last_mask != 0
-                })
-        {
+        let mut changed = 0..height;
+        if t == self.previous_transform && !self.previous.is_empty() {
+            let last_mask = 0xffu8 << ((8 - width % 8) % 8);
+            let differ = |(new, old): (&[u8], &[u8])| {
+                new[..visible - 1] != old[..visible - 1]
+                    || (new[visible - 1] ^ old[visible - 1]) & last_mask != 0
+            };
+            let mut rows = bits
+                .chunks_exact(stride)
+                .map(|row| &row[..visible])
+                .zip(self.previous.chunks_exact(visible));
+            let first = rows.position(differ);
+            // rposition is relative to the rows left after consuming the first change.
+            let more = rows.rposition(differ).map_or(0, |last| last + 1);
+            changed = first.map_or(0..0, |first| first..first + 1 + more);
+        }
+        if !changed.is_empty() {
+            let mut colors = if self.palette.is_some() {
+                [[0, 255, 255, 0], [1, 255, 255, 0]]
+            } else {
+                [Color::BLACK.bytes(), Color::WHITE.bytes()]
+            };
+            if t.inverted {
+                colors.swap(0, 1);
+            }
+            let upright = PresentationTransform {
+                inverted: t.inverted,
+                ..Default::default()
+            };
+            if t != upright {
+                changed = 0..height;
+            }
+            // Leave the cache empty on failure so the next upload restores every row.
+            let mut previous = std::mem::take(&mut self.previous);
+            let columns = &mut self.columns;
             frame
                 .graphics
-                .write_dynamic_texture(&mut self.texture, |rgba| {
-                    if t != PresentationTransform::default() {
-                        let xs: Vec<_> = (0..width)
-                            .map(|x| {
-                                source_coordinate(
-                                    x, width, t.offset.0, t.zoom, t.flip_x, t.mosaic.0,
-                                )
-                            })
-                            .collect();
-                        for (y, out) in rgba.chunks_exact_mut(width * 4).enumerate() {
-                            let row = source_coordinate(
+                .write_dynamic_texture(&mut self.texture, changed.clone(), |rgba| {
+                    if t != upright {
+                        columns.clear();
+                        columns.extend((0..width).map(|x| {
+                            source_coordinate(x, width, t.offset.0, t.zoom, t.flip_x, t.mosaic.0)
+                        }));
+                        let mut above = None;
+                        for y in 0..height {
+                            let source = source_coordinate(
                                 y, height, t.offset.1, t.zoom, t.flip_y, t.mosaic.1,
-                            )
-                            .map(|y| &bits[y * stride..][..visible]);
-                            for (&x, pixel) in xs.iter().zip(out.chunks_exact_mut(4)) {
+                            );
+                            let (done, out) = rgba.split_at_mut(y * width * 4);
+                            let out = &mut out[..width * 4];
+                            if above.replace(source) == Some(source) {
+                                out.copy_from_slice(&done[(y - 1) * width * 4..]);
+                                continue;
+                            }
+                            let row = source.map(|y| &bits[y * stride..][..visible]);
+                            for (&x, pixel) in columns.iter().zip(out.chunks_exact_mut(4)) {
                                 let color = row.zip(x).map_or(Color::BLACK.bytes(), |(row, x)| {
-                                    let white = (row[x / 8] & (0x80 >> (x % 8)) != 0) ^ t.inverted;
+                                    let white = row[x / 8] & (0x80 >> (x % 8)) != 0;
                                     colors[usize::from(white)]
                                 });
                                 pixel.copy_from_slice(&color);
@@ -315,19 +341,32 @@ impl FramePresenter {
                         }
                         return;
                     }
-                    for (row, out) in rows.clone().zip(rgba.chunks_exact_mut(width * 4)) {
-                        for (&bits, eight) in row.iter().zip(out.chunks_mut(32)) {
-                            for (i, pixel) in eight.chunks_exact_mut(4).enumerate() {
-                                pixel.copy_from_slice(&colors[usize::from((bits >> (7 - i)) & 1)]);
-                            }
+                    // Each nibble expands to four RGBA or indexed texels.
+                    let mut fours = [[0; 16]; 16];
+                    for (bits, four) in fours.iter_mut().enumerate() {
+                        for (i, pixel) in four.chunks_exact_mut(4).enumerate() {
+                            pixel.copy_from_slice(&colors[(bits >> (3 - i)) & 1]);
                         }
+                    }
+                    let rows = bits[changed.start * stride..].chunks_exact(stride);
+                    for (row, out) in rows.zip(rgba.chunks_exact_mut(width * 4)) {
+                        let pixels =
+                            |byte: u8| [byte >> 4, byte & 15].map(|bits| fours[usize::from(bits)]);
+                        let mut eights = out.chunks_exact_mut(32);
+                        for (&byte, eight) in row.iter().zip(&mut eights) {
+                            eight.copy_from_slice(pixels(byte).as_flattened());
+                        }
+                        let rest = eights.into_remainder();
+                        let last = pixels(row[visible - 1]);
+                        rest.copy_from_slice(&last.as_flattened()[..rest.len()]);
                     }
                 })?;
             self.previous_transform = t;
-            self.previous.clear();
-            for row in rows {
-                self.previous.extend_from_slice(row);
+            previous.resize(visible * height, 0);
+            for y in changed {
+                previous[y * visible..][..visible].copy_from_slice(&bits[y * stride..][..visible]);
             }
+            self.previous = previous;
         }
         let mut canvas = frame.graphics.window(Color::BLACK);
         if let Some(area) = area.intersection(&frame.screen.bounds()) {

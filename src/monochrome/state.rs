@@ -1,6 +1,8 @@
 //! Target-local drawing coordinates and write masks. Raw plane access bypasses both.
 
+use super::raster::leading;
 use super::{Bitmap, LcdColor};
+use std::ops::Range;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
@@ -32,6 +34,66 @@ impl DrawingState {
             (x, y)
         };
         image.pixel(x, y) == LcdColor::White
+    }
+
+    /// Intersects an in-bounds rectangle with the drawing clip. Empty columns
+    /// have no word range; empty rows yield an empty iterator.
+    pub(super) fn window(&self, ys: Range<i32>, xs: Range<i32>) -> Option<Window> {
+        let [left, top, right, bottom] = self.clip.unwrap_or([0, 0, i32::MAX, i32::MAX]);
+        let (start, end) = (xs.start.max(left), xs.end.min(right));
+        (start < end).then(|| {
+            let words = start / 32..(end - 1) / 32 + 1;
+            Window {
+                ys: ys.start.max(top)..ys.end.min(bottom),
+                head: !leading(start - words.start * 32),
+                tail: leading(end - (words.end - 1) * 32),
+                words,
+            }
+        })
+    }
+
+    /// Word-wide equivalent of the stencil check in [`Self::allows`].
+    pub(super) fn stencil_row(&self, y: i32) -> impl Fn(i32) -> u32 + '_ {
+        let stencil = self.stencil.as_ref().map(|(image, tiled)| {
+            let [width, height] = [image.width(), image.height()].map(|n| n as i32);
+            let exists = width > 0 && height > 0 && (*tiled || y < height);
+            let row = exists.then(|| image.planes().row(y % height));
+            (row, width, *tiled)
+        });
+        move |x| match stencil {
+            None => u32::MAX,
+            Some((None, ..)) => 0,
+            Some((Some(row), width, true)) => {
+                let [color, opacity] = row.repeated(x, width);
+                color & opacity
+            }
+            Some((Some(row), width, false)) => {
+                let [color, opacity] = row.bits(x);
+                color & opacity & leading(width - x)
+            }
+        }
+    }
+}
+
+/// A clipped rectangle and the 32-pixel words that its rows touch.
+pub(super) struct Window {
+    pub ys: Range<i32>,
+    pub words: Range<i32>,
+    head: u32,
+    tail: u32,
+}
+
+impl Window {
+    /// Both edge masks apply when the entire span fits in one word.
+    pub(super) fn bits(&self, word: i32) -> u32 {
+        let mut bits = u32::MAX;
+        if word == self.words.start {
+            bits &= self.head;
+        }
+        if word == self.words.end - 1 {
+            bits &= self.tail;
+        }
+        bits
     }
 }
 
@@ -66,11 +128,13 @@ impl Bitmap {
             ..(y + h)
                 .min(i64::from(self.height()))
                 .min(dy + i64::from(other.height()));
+        let (mine, theirs) = (self.planes(), other.planes());
         !xs.is_empty()
             && ys.into_iter().any(|y| {
-                xs.clone().any(|x| {
-                    self.pixel(x as i32, y as i32) != LcdColor::Clear
-                        && other.pixel((x - dx) as i32, (y - dy) as i32) != LcdColor::Clear
+                let (mine, theirs) = (mine.row(y as i32), theirs.row((y - dy) as i32));
+                xs.clone().step_by(32).any(|x| {
+                    let [[_, a], [_, b]] = [mine.bits(x as i32), theirs.bits((x - dx) as i32)];
+                    a & b & leading((xs.end - x).min(32) as i32) != 0
                 })
             })
     }

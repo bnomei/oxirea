@@ -54,6 +54,48 @@ fn pattern_holes_skip_destination_pixels_and_repeat_in_target_space() {
 }
 
 #[test]
+fn clipped_lines_match_individual_pixels_across_word_and_stencil_edges() {
+    let mut pattern = [0xa5; 16];
+    pattern[8..].fill(0xdc);
+    for (width, tiled) in [(0, true), (13, true), (37, false)] {
+        let mut stencil = Bitmap::new(width, 2, White);
+        stencil.set_pixel(4, 0, Clear);
+        stencil.set_pixel(6, 1, Black);
+        let mut lines = Bitmap::new(103, 3, White);
+        lines.set_target_clip_rect([3, 0, 97, 3]);
+        lines.fill_rect(0, 0, 3, 2, Clear);
+        assert!(lines.mask().is_none());
+        lines.set_stencil(Some(stencil.into()), tiled);
+        let mut points = lines.clone();
+        for ink in [Clear, LcdColor::Pattern(pattern), Xor] {
+            for y in -1..3 {
+                lines.draw_line(102, y, 1, y, 1, ink);
+                for x in 1..=102 {
+                    points.set_pixel(x, y, ink);
+                }
+            }
+            assert_eq!(lines.data(), points.data());
+            assert_eq!(lines.mask(), points.mask());
+        }
+    }
+}
+
+#[test]
+fn unaligned_blits_shift_color_and_coverage_without_copying_padding() {
+    let mut src = Bitmap::new(37, 1, White);
+    src.set_pixel(1, 0, Clear);
+    src.set_pixel(31, 0, Black);
+    for flip in [BitmapFlip::None, BitmapFlip::X] {
+        let mut dst = Bitmap::new(48, 1, Clear);
+        dst.draw_bitmap(&src, 5, 0, flip, DrawMode::Copy);
+        for x in 0..48 {
+            let u = if flip == BitmapFlip::X { 41 - x } else { x - 5 };
+            assert_eq!(dst.pixel(x, 0), src.pixel(u, 0), "{flip:?} at {x}");
+        }
+    }
+}
+
+#[test]
 fn geometry_clips_without_losing_endpoints_or_repainting_xor_corners() {
     let mut b = Bitmap::new(8, 8, Black);
     b.draw_line(i32::MIN, i32::MIN, i32::MAX, i32::MAX, 1, White);

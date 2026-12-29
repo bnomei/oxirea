@@ -1,5 +1,6 @@
 //! Immediate layouts over borrowed pixels and tile indices.
 
+use super::raster::gather;
 use super::{Bitmap, DrawMode};
 
 /// A row-major map over a tightly packed bitmap atlas. No tile state is retained.
@@ -57,13 +58,14 @@ impl Bitmap {
         if xs.is_empty() {
             return;
         }
-        for yy in extent(y, h, self.height()) {
+        self.blit_rows(extent(y, h, self.height()), xs, mode, |yy| {
             let v = slice_sample(yy - y, h, sh, t, b);
-            for xx in xs.clone() {
-                let u = slice_sample(xx - x, w, sw, l, r);
-                self.blit_pixel(xx, yy, src.pixel(u, v), mode);
+            move |xx, wanted| {
+                gather(wanted, |i| {
+                    src.pixel(slice_sample(xx + i - x, w, sw, l, r), v)
+                })
             }
-        }
+        });
     }
 
     /// Draws cells with their top-left grid origin at logical `at`, cropped to
@@ -102,6 +104,7 @@ impl Bitmap {
         };
         let cols = cells(&xs, ox, tw);
         let rows = cells(&ys, oy, th);
+        let atlas = grid.atlas.planes();
         for (row, tiles) in grid
             .indices
             .chunks(grid.columns as usize)
@@ -116,16 +119,15 @@ impl Bitmap {
                 }
                 let (u, v) = ((id % ac * tw) as i32, (id / ac * th) as i32);
                 let left = i64::from(ox) + col as i64 * i64::from(tw);
-                for yy in i64::from(ys.start).max(top)..i64::from(ys.end).min(top + i64::from(th)) {
-                    for xx in
-                        i64::from(xs.start).max(left)..i64::from(xs.end).min(left + i64::from(tw))
-                    {
-                        let sample = grid
-                            .atlas
-                            .pixel(u + (xx - left) as i32, v + (yy - top) as i32);
-                        self.blit_pixel(xx as i32, yy as i32, sample, mode);
-                    }
-                }
+                // Clip before narrowing: a partially visible tile can end beyond i32::MAX.
+                let part = |range: &std::ops::Range<i32>, start: i64, size: u32| {
+                    i64::from(range.start).max(start) as i32
+                        ..i64::from(range.end).min(start + i64::from(size)) as i32
+                };
+                self.blit_rows(part(&ys, top, th), part(&xs, left, tw), mode, |yy| {
+                    let row = atlas.row(v + (i64::from(yy) - top) as i32);
+                    move |xx, _| row.bits(u + (i64::from(xx) - left) as i32)
+                });
             }
         }
     }

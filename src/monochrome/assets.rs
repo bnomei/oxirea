@@ -265,10 +265,12 @@ impl BitmapFont {
         })
     }
 
-    /// Draws from the top left and returns the widest line's advance in pixels.
-    /// Unknown glyphs are skipped. Font selection and text encoding are game-owned.
+    /// Draws unwrapped text from the top left and returns the width from [`Self::measure`].
+    /// Newlines reset the pen and kerning pair. Unknown glyphs consume no space.
     pub fn draw(&self, dst: &mut Bitmap, text: &str, x: i32, y: i32, mode: DrawMode) -> i32 {
-        self.layout(text, i32::MAX, Self::NO_WRAP, |line, _, row| {
+        let pitch = self.height.saturating_add(self.leading).max(0);
+        let (mut width, mut row) = (0, 0i32);
+        for line in text.split('\n') {
             let mut pen = Pen::default();
             for c in line.chars() {
                 let Some((glyph, origin)) = self.step(&mut pen, c) else {
@@ -282,7 +284,9 @@ impl BitmapFont {
                     mode,
                 );
             }
-        })
-        .0
+            width = width.max(pen.width);
+            row = row.saturating_add(pitch);
+        }
+        width
     }
 }
