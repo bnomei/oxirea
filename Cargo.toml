@@ -1,6 +1,6 @@
 [package]
 name = "oxirea-for-games"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 rust-version = "1.87"
 description = "Windows, input and 2D rendering for Rust games on iOS, macOS and Linux, with sprites, vector shapes, palettes and shaders"
@@ -206,6 +206,11 @@ name = "image"
 path = "benches/image.rs"
 harness = false
 required-features = ["testkit"]
+
+[[bench]]
+name = "monochrome"
+path = "benches/monochrome.rs"
+harness = false
 
 [[test]]
 name = "pixels"

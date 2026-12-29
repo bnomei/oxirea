@@ -830,9 +830,12 @@ impl Bitmap {
             low = low.min(y);
             high = high.max(y);
         }
-        let mut crossings = Vec::new();
+        // Keep ordinary rows on the stack, even for contours with many vertices.
+        let mut inline = [(0, 0); 8];
+        let mut spill = Vec::new();
         for y in low.max(0)..high.min(self.height as i32) {
-            crossings.clear();
+            let mut count = 0;
+            spill.clear();
             let mut prev = corner(&points[points.len() - 1]);
             for next in points.iter().map(corner) {
                 if (prev[1] <= y) != (next[1] <= y) {
@@ -854,13 +857,28 @@ impl Bitmap {
                         }
                     };
                     let col = i64::from(a[0]) - back;
-                    crossings.push((col.clamp(0, i64::from(self.width)) as i32, dir));
+                    let crossing = (col.clamp(0, i64::from(self.width)) as i32, dir);
+                    if count < inline.len() {
+                        inline[count] = crossing;
+                        count += 1;
+                    } else {
+                        if spill.is_empty() {
+                            spill.reserve(2 * inline.len());
+                            spill.extend_from_slice(&inline);
+                        }
+                        spill.push(crossing);
+                    }
                 }
                 prev = next;
             }
+            let crossings = if spill.is_empty() {
+                &mut inline[..count]
+            } else {
+                spill.as_mut_slice()
+            };
             crossings.sort_unstable();
             let (mut left, mut winding) = (0, 0isize);
-            for &(right, delta) in &crossings {
+            for &(right, delta) in crossings.iter() {
                 if match rule {
                     PolygonFillRule::EvenOdd => winding % 2 != 0,
                     PolygonFillRule::NonZero => winding != 0,

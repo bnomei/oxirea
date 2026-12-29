@@ -1,6 +1,6 @@
-//! Counts Rust allocations on the test thread after a blind stage has warmed up.
-//! This covers scene recording, drawing and touch handling, not a graphics driver.
+//! Counts Rust allocations on the test thread, excluding graphics drivers.
 
+use oxirea::monochrome::{Bitmap, LcdColor, PolygonFillRule};
 use oxirea::prelude::*;
 use oxirea::testkit::Stage;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -31,6 +31,18 @@ unsafe impl GlobalAlloc for Counting {
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
+
+#[test]
+fn small_polygon_fills_allocate_nothing() {
+    let mut bitmap = Bitmap::new(32, 8, LcdColor::Black);
+    // All eight edges cross each row.
+    let points = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| (4 * i, 8 * (i % 2)));
+    let before = ALLOCATIONS.with(Cell::get);
+    bitmap.fill_polygon(&points, LcdColor::White);
+    bitmap.fill_polygon_with_rule(&points, PolygonFillRule::NonZero, LcdColor::White);
+    assert_eq!(ALLOCATIONS.with(Cell::get) - before, 0);
+    assert!(bitmap.data().iter().any(|&byte| byte != 0));
+}
 
 #[test]
 fn a_warm_frame_allocates_nothing() {

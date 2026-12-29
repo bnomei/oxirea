@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2 — 2026-12-29
+
+### Performance
+
+- Monochrome polygon fills now keep up to eight edge crossings per scanline on the
+  stack. Denser rows share a growable buffer for the duration of the fill. Both
+  fill rules and clipping produce the same pixels as before.
+
 ## 0.3.1 — 2026-12-29
 
 ### Fixed
