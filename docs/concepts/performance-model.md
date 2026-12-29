@@ -99,6 +99,7 @@ cargo bench --locked --all-features --bench canvas   # Prepare draws without ren
 cargo bench --locked --all-features --bench frame    # Render offscreen and wait for completion
 cargo bench --locked --all-features --bench touch    # Match pointer events to zones
 cargo bench --locked --all-features --bench image    # Generate images and pack atlases
+cargo bench --locked --bench monochrome              # Time polygon fills and count allocations
 ```
 
 [Canvas](../../benches/canvas.rs) uses `Stage::blind`. [Frame](../../benches/frame.rs) uses

@@ -207,6 +207,11 @@ path = "benches/image.rs"
 harness = false
 required-features = ["testkit"]
 
+[[bench]]
+name = "monochrome"
+path = "benches/monochrome.rs"
+harness = false
+
 [[test]]
 name = "pixels"
 path = "tests/pixels.rs"

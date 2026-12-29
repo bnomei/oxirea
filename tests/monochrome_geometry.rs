@@ -120,6 +120,25 @@ fn polygon_winding_counts_repeated_and_opposing_traversals() {
 }
 
 #[test]
+fn polygon_rows_with_many_crossings_keep_every_span() {
+    // Eight stripes wind in the same direction as the clipped outer rectangle.
+    // The top rows have 18 crossings, the bottom rows only two.
+    let mut path = vec![(-2, 0), (34, 0), (34, 4), (-2, 4), (-2, 0)];
+    for x in (0..32).step_by(4) {
+        path.extend([(x, 0), (x + 2, 0), (x + 2, 2), (x, 2), (x, 0)]);
+    }
+    for (rule, top) in [
+        (PolygonFillRule::EvenOdd, 0x33),
+        (PolygonFillRule::NonZero, 0xff),
+    ] {
+        let mut b = Bitmap::new(32, 4, Black);
+        b.fill_polygon_with_rule(&path, rule, Xor);
+        assert_eq!(&b.data()[..8], &[top; 8]);
+        assert_eq!(&b.data()[8..], &[0xff; 8]);
+    }
+}
+
+#[test]
 fn arc_wraps_across_north_and_sector_uses_physical_rays() {
     let mut b = Bitmap::new(15, 9, Black);
     b.draw_ellipse_arc(0, 0, 15, 9, 1, 315., 45., Xor);
