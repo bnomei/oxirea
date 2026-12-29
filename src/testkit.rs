@@ -160,6 +160,7 @@ impl Stage {
 
     /// Whether the renderer submitted the window recording in the last frame.
     /// A blind stage reports the same decision without producing pixels.
+    /// Targets and camera layers can repaint independently of the window.
     pub fn painted(&self) -> bool {
         self.painted
     }

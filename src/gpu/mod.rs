@@ -149,6 +149,8 @@ pub(crate) struct Batch {
 }
 
 /// Cache key for reusing a scene's recorded draw data at the same position in draw order.
+/// Equal keys must identify identical geometry, including its length. [`Recording::matches`]
+/// uses one recording's offsets to skip the common prefix in both buffers.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct Source {
     pub scene: Edition,
@@ -160,6 +162,8 @@ pub(crate) struct Source {
     pub textures: u32,
     /// Glyph page generation at draw time.
     pub glyphs: u32,
+    /// Whether the copy used block bounds, even if every block was visible.
+    pub culling: bool,
 }
 
 /// Buffer lengths after one scene, used to truncate a recording at a scene boundary.
