@@ -1,4 +1,4 @@
-//! Every shape, drawn by one shader in one draw call per group.
+//! Compare shader-drawn shapes with a triangle, a stroke and a colored quad.
 
 use oxirea::prelude::*;
 
@@ -27,30 +27,33 @@ fn main() -> Result<(), RunError> {
 }
 
 fn draw(scene: &mut Scene, font: &Font, now: f32) {
+    // All the shapes return to their starting pose as the arc completes a turn.
+    let turn = (now * 0.25).fract();
+    let angle = turn * std::f32::consts::TAU;
     let shapes = [
         ("rect", Shape::rect((80.0, 56.0), BLUE)),
         ("rounded", Shape::rect((80.0, 56.0), BLUE).with_corner(14.0)),
         ("circle", Shape::circle(34.0, GOLD)),
         ("ellipse", Shape::ellipse((88.0, 52.0), GOLD)),
         ("ring", Shape::ring(34.0, 8.0, MINT)),
-        (
-            "arc",
-            Shape::arc(34.0, 8.0, 0.0..(now * 0.25).fract(), MINT),
-        ),
+        ("arc", Shape::arc(34.0, 8.0, 0.0..turn, MINT)),
         ("triangle", Shape::polygon(3, 38.0, ROSE)),
         ("hexagon", Shape::polygon(6, 36.0, ROSE)),
         (
             "border",
             Shape::rect((80.0, 56.0), BLUE).with_border(4.0, INK),
         ),
-        ("turned", Shape::rect((64.0, 44.0), BLUE).with_angle(now)),
+        (
+            "turned",
+            Shape::rect((64.0, 44.0), BLUE).with_angle(angle * 0.5),
+        ),
         (
             "outline",
             Shape::circle(34.0, Color::TRANSPARENT).with_border(3.0, GOLD),
         ),
         (
             "fading",
-            Shape::circle(34.0, GOLD.faded(0.5 + 0.5 * now.sin())),
+            Shape::circle(34.0, GOLD.faded(0.5 + 0.5 * angle.sin())),
         ),
         (
             "diamond",
@@ -58,7 +61,7 @@ fn draw(scene: &mut Scene, font: &Font, now: f32) {
         ),
         (
             "octagon",
-            Shape::polygon(8, 36.0, MINT).with_angle(now * 0.5),
+            Shape::polygon(8, 36.0, MINT).with_angle(angle * 0.25),
         ),
     ];
     for (place, (name, shape)) in shapes.into_iter().enumerate() {
@@ -78,13 +81,11 @@ fn draw(scene: &mut Scene, font: &Font, now: f32) {
     scene.line(from + vec2(0.0, 20.0), from + vec2(100.0, 60.0), 5.0, INK);
     label(scene, font, "lines", from + vec2(50.0, 10.0));
 
-    let wave: Vec<Vec2> = (0..60)
-        .map(|step| {
-            let along = step as f32 / 59.0;
-            let swing = (along * 14.0 + now * 3.0).sin() * 24.0 * (1.0 - along * 0.6);
-            vec2(190.0 + along * 270.0, 490.0 + swing)
-        })
-        .collect();
+    let wave: [Vec2; 60] = std::array::from_fn(|step| {
+        let along = step as f32 / 59.0;
+        let swing = (along * 14.0 + angle * 2.0).sin() * 24.0 * (1.0 - along * 0.6);
+        vec2(190.0 + along * 270.0, 490.0 + swing)
+    });
     scene.stroke(&wave, 6.0, MINT);
     label(scene, font, "stroke", vec2(325.0, 480.0));
 

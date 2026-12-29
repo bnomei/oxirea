@@ -1,6 +1,6 @@
-//! Two gliders share one sprite. Only the right glider changes its paint when the sky
-//! turns red. A screen swap and two ways to match eight colors affect both gliders.
-//! Finally two cameras show the same scene with separate shaders and palettes.
+//! Compare the original with one change at a time: sunset and a new paint job for
+//! the right glider, cycling water colors, then a wave across the entire view.
+//! Three screen palettes follow. The last two cameras combine shaders and palettes.
 
 use oxirea::prelude::*;
 use std::time::Duration;
@@ -59,6 +59,14 @@ fn flight(g: &mut Graphics) -> Result<impl FnMut(&mut Frame<'_>) -> Flow, StartE
         ]
         .map(Color::hex),
     )?;
+    let wave = g.load_effect(
+        "wave",
+        "vec4 effect(vec2 uv) {
+        float row = floor(uv.y * 120.0);
+        uv.x += sin(row * 0.2 + params.x) * 0.012;
+        return picture(uv);
+    }",
+    )?;
     let moonlight = g.load_effect(
         "moonlight",
         "vec4 effect(vec2 uv) {
@@ -85,15 +93,21 @@ fn flight(g: &mut Graphics) -> Result<impl FnMut(&mut Frame<'_>) -> Flow, StartE
             hud.panel(Rect::new(x + i as f32 * 6., 5., 5., 2.), 0., Color::WHITE);
         }
     }
-    let mut last = 0;
+    let mut last_water = 0;
     Ok(move |frame: &mut Frame<'_>| {
-        let tick = (frame.time.elapsed * 8.) as i32;
+        let seconds = frame.time.elapsed % 18.;
+        let phase = (seconds / 2.) as i32;
         let g = &mut frame.graphics;
-        if tick != last {
-            g.rotate_palette(weather, 4..8, tick - last).unwrap();
-            last = tick;
+        // Slots 0..4 belong to the sky. Restore 4..8 even if a frame skips the wrap.
+        let water = if phase == 2 {
+            (seconds * 8.) as i32 % 4
+        } else {
+            0
+        };
+        if water != last_water {
+            g.rotate_palette(weather, 4..8, water - last_water).unwrap();
+            last_water = water;
         }
-        let phase = (tick / 16) % 7;
         let sky = if phase == 1 { SUNSET } else { SKY };
         for (original, color) in SKY.into_iter().zip(sky) {
             g.set_palette_color(weather, Color::hex(original), Color::hex(color))
@@ -102,15 +116,18 @@ fn flight(g: &mut Graphics) -> Result<impl FnMut(&mut Frame<'_>) -> Flow, StartE
         g.set_palette_color(right, RED, if phase == 1 { Color::BLACK } else { RED })
             .unwrap();
         g.set_screen_palette(match phase {
-            2 => Some(ScreenPalette::Replace(signal)),
-            3 => Some(ScreenPalette::Nearest(eight)),
-            4 => Some(ScreenPalette::NearestOklab(eight)),
+            4 => Some(ScreenPalette::Replace(signal)),
+            5 => Some(ScreenPalette::Nearest(eight)),
+            6 => Some(ScreenPalette::NearestOklab(eight)),
             _ => None,
         })
         .unwrap();
         let full = Camera::fit(WORLD, frame.screen.bounds());
         let mut window = g.window(Color::BLACK);
-        if phase >= 5 {
+        if phase == 3 {
+            let angle = (frame.time.elapsed.fract() as f32) * std::f32::consts::TAU;
+            window.draw(&scene, full.with_effect(wave, [angle, 0., 0., 0.]));
+        } else if phase >= 7 {
             let view = |world_x, x| {
                 Camera::new(
                     Rect::new(world_x, 0., 120., 120.),
@@ -129,7 +146,13 @@ fn flight(g: &mut Graphics) -> Result<impl FnMut(&mut Frame<'_>) -> Flow, StartE
         } else {
             window.draw(&scene, full);
         }
-        Flow::WaitFor(Duration::from_millis(125))
+        // Sleep through stills. An input event may wake us early, so aim for the
+        // next boundary on the same clock instead of restarting the interval.
+        let interval = match phase {
+            2 | 3 | 7 | 8 => 0.125,
+            _ => 2.,
+        };
+        Flow::WaitFor(Duration::from_secs_f64(interval - seconds % interval))
     })
 }
 

@@ -1,9 +1,9 @@
 [package]
 name = "oxirea-for-games"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.87"
-description = "A small 2D window, input and rendering host for games on iOS, macOS and Linux"
+description = "Windows, input and 2D rendering for Rust games on iOS, macOS and Linux, with sprites, vector shapes, palettes and shaders"
 readme = "README.md"
 repository = "https://github.com/bnomei/oxirea"
 documentation = "https://docs.rs/oxirea-for-games"
@@ -16,6 +16,7 @@ exclude = [
     ".gitignore",
     "AGENTS.md",
     "deny.toml",
+    "docs/media/**",
     "rust-toolchain.toml",
 ]
 autobenches = false

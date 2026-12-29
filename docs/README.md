@@ -5,6 +5,12 @@ from a checkout with `cargo run --locked --example hello`.
 
 ## Examples by task
 
+Run `cargo run --locked --example displays` to compare the [Monotron shaders](../README.md#monotron-display-shaders).
+See the [grid and camera settings](../src/monotron/mod.rs) and [frame costs](concepts/performance-model.md#monotron-frame-costs).
+For [palette swaps, cycling, and camera distortion](../README.md#palettes-and-distortion), run
+`cargo run --locked --example palettes`. The [shapes and pond examples](../README.md#shapes-and-sprites)
+show the difference between animating geometry and changing sprite frames.
+
 | Task | Example | API reference in source |
 | --- | --- | --- |
 | Draw a shape and check its color | [First frame](../src/examples/tier_a/a01_first_frame.rs) | [Scene](../src/scene.rs), [Shape](../src/shape.rs) |

@@ -740,6 +740,48 @@ fn camera_shaders_sample_local_pixels_and_refresh_when_only_params_or_size_chang
 }
 
 #[test]
+fn monotron_shades_the_picture_and_keeps_the_background_visible() {
+    use oxirea::monotron::{CRT, LCD, PRINT};
+
+    let mut stage = stage();
+    let mut scene = Scene::new();
+    scene.panel(Rect::new(0., 0., 8., 5.), 0., PAPER);
+    scene.panel(Rect::new(0., 5., 8., 1.), 0., PAPER.faded(0.5));
+    let mut draw = |shader, grid| {
+        let effect = stage.graphics().load_effect("display", shader).unwrap();
+        stage.frame(0., &mut |frame| {
+            let view = Camera::new(Rect::new(0., 0., 8., 8.), frame.screen.bounds());
+            frame
+                .graphics
+                .window(Color::TRANSPARENT)
+                .draw(&scene, view.with_effect(effect, grid));
+            Flow::Wait
+        });
+        stage.picture().unwrap()
+    };
+    for shader in [CRT, LCD, PRINT] {
+        let image = draw(shader, [8., 8., 0., 0.]);
+        assert_eq!(at(&image, 32, 44).a, 128);
+        assert_eq!(at(&image, 32, 60), Color::TRANSPARENT);
+        let native = draw(shader, [0.; 4]);
+        assert_eq!(native, draw(shader, [64., 64., 0., 0.]));
+        assert_eq!(native, draw(shader, [8., 0., 0., 0.]));
+        assert_ne!(image, native);
+    }
+
+    let grid = [8., 8., 0., 0.];
+    let crt = draw(CRT, grid);
+    assert_eq!(at(&crt, 0, 0), INK);
+    // At the dim edge of a scanline the mask should alternate red, green and blue.
+    let [r, g, b] = [30, 31, 32].map(|x| at(&crt, x, 24));
+    assert!(r.r > r.g && g.g > g.b && b.b > b.r);
+    let green = at(&draw(LCD, grid), 27, 27);
+    assert!(green.g > green.r && green.r > green.b);
+    let paper = at(&draw(PRINT, grid), 27, 27);
+    assert!(paper.r > paper.g && paper.g > paper.b);
+}
+
+#[test]
 fn targets_are_upright_feed_each_other_and_never_themselves() {
     let mut stage = stage();
     let art = load(&mut stage, Filter::Nearest, &[&quarters(8)])[0];

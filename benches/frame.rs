@@ -48,6 +48,52 @@ fn one_square(bencher: Bencher) {
     });
 }
 
+/// Move the boat every frame. `copy` isolates the cost of a camera pass without shading.
+#[divan::bench(consts = [1, 6, 12], args = ["plain", "copy", "crt", "lcd", "print"])]
+fn monotron<const SCALE: u32>(bencher: Bencher, mode: &str) {
+    use oxirea::monotron::{CRT, LCD, PRINT};
+
+    let world = Rect::new(0., 0., 192., 112.);
+    let size = world.size() * SCALE as f32;
+    let mut stage = Stage::new(size.x, size.y).unwrap();
+    let mut atlas = AtlasBuilder::new(Filter::Nearest);
+    let image = Image::from_png(include_bytes!("../examples/displays/harbour.png")).unwrap();
+    let sheet = atlas.add(&image).unwrap();
+    stage.graphics().load(atlas).unwrap();
+    let mut camera = Camera::new(world, stage.screen().bounds());
+    let shader = match mode {
+        "plain" => None,
+        "copy" => Some("vec4 effect(vec2 uv) { return picture(uv); }"),
+        "crt" => Some(CRT),
+        "lcd" => Some(LCD),
+        "print" => Some(PRINT),
+        _ => unreachable!(),
+    };
+    if let Some(shader) = shader {
+        let effect = stage.graphics().load_effect(mode, shader).unwrap();
+        camera = camera.with_effect(effect, [world.w, world.h, 0., 0.]);
+    }
+    let coast = Sprite::new(sheet.part(0, 0, 192, 112));
+    let boat = Sprite::new(sheet.part(80, 112, 24, 16));
+    let (mut scene, mut turn) = (Scene::new(), 0.0);
+    let mut draw = |frame: &mut Frame<'_>| {
+        turn = 1.0 - turn;
+        scene.clear();
+        scene.sprite(world.center(), coast);
+        scene.sprite((80. + turn, 64.), boat);
+        frame.graphics.window(Color::BLACK).draw(&scene, camera);
+        Flow::Continue
+    };
+    // Keep first use (pipeline creation and target allocation) outside the samples.
+    stage.frame(0., &mut draw);
+    stage.finish();
+    bencher.bench_local(|| {
+        stage.frame(1. / 60., &mut draw);
+        stage.finish();
+        assert!(stage.painted());
+    });
+}
+
 /// Move a full-screen gradient under a fixed palette so only the search cache is reusable.
 #[divan::bench(args = [8, 16, 64, 256])]
 fn nearest_palette(bencher: Bencher, count: u32) {

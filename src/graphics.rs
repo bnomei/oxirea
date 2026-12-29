@@ -489,7 +489,8 @@ impl Graphics {
     }
 
     /// Compiles an effect for [`Sprite::with_effect`](crate::Sprite::with_effect)
-    /// or [`Camera::with_effect`]. Errors identify the effect by `name`.
+    /// or [`Camera::with_effect`]. Use a built-in [`monotron`](crate::monotron) shader
+    /// or supply your own. Errors identify the effect by `name`.
     /// Loading the same name and source again returns the first handle.
     ///
     /// `source` defines `vec4 effect(vec2 uv)` in the part of GLSL that Metal shares. `uv` runs

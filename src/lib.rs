@@ -20,7 +20,7 @@
 //! | Draw or present a packed one-bit frame | [`monochrome::Monochrome`], [`monochrome::FramePresenter`] |
 //! | Load images or update pixels | [`Image`], [`AtlasBuilder`], [`Region`], [`Graphics::load`], [`DynamicTexture`] |
 //! | Swap sprite colors or limit a view or the finished frame | [`Palette`], [`Camera::with_palette`], [`ScreenPalette`] |
-//! | Cache a backdrop or add a shader | [`Target`], [`Effect`], [`Camera::with_effect`] |
+//! | Cache a backdrop or add a shader | [`Target`], [`Effect`], [`monotron`], [`Camera::with_effect`] |
 //! | React to fingers, mouse and keys | [`Touch`], [`Gesture`], [`Feel`], [`Input`], [`Event`] |
 //! | Test a game without a window | `testkit::Stage`, behind the `testkit` feature |
 //!
@@ -78,6 +78,7 @@ mod host;
 mod image;
 mod input;
 pub mod monochrome;
+pub mod monotron;
 mod platform;
 pub mod prelude;
 mod scene;

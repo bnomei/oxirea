@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0 — 2026-12-29
+
+### Added
+
+- Load `oxirea::monotron::{CRT, LCD, PRINT}` with `Graphics::load_effect` to give a
+  camera or sprite curved scanlines, a four-shade handheld display or halftone ink.
+  The shaders ship with the crate and need no feature flag or external files.
+- Run `cargo run --locked --example displays` to switch between the original harbour
+  and all three effects. The [showcase](README.md#rendering-examples) also compares
+  palette swaps, color cycling and camera distortion.
+
+### Upgrading from 0.2
+
+Set `oxirea-for-games` to `0.3` in dependencies and dev-dependencies. Existing games
+need no code changes. Rendering stays the same until you apply an effect.
+
 ## 0.2.0 — 2026-12-29
 
 ### Added

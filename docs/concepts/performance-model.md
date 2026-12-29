@@ -117,6 +117,45 @@ These historical medians come from an M4 MacBook Air with macOS 27.2 and Rust 1.
 | Match a tap against 5,000 zones | 13 µs |
 | Process an unchanged menu frame | 5 µs |
 
+## Monotron frame costs
+
+The [harbour](../../examples/displays/main.rs) uses a 192 × 112 game grid. A camera
+effect still shades the **physical viewport**. At 1152 × 672 the extra RGBA8 layer
+holds 2.95 MiB of pixels. At twice the width and height it holds 11.81 MiB. Lowering
+the grid dimensions alone won't shrink that layer.
+
+Load only the shaders you offer, once at startup. A plain camera needs no extra pass.
+For a single picture, `Sprite::with_effect` avoids the camera layer. For a tile map,
+keep the filtered draws together and draw the HUD last. None of the three shaders
+needs a clock: a still scene can wait for input with `Flow::Wait`.
+
+To compare redraws at 1×, 6× and 12×, run:
+
+```bash
+cargo bench --locked --all-features --bench frame -- monotron --sample-size 1 --sample-count 31
+```
+
+The [benchmark](../../benches/frame.rs) moves a boat over the harbour backdrop by one game
+pixel per frame and checks that each frame repainted. `plain` draws directly. `copy` adds
+a camera layer with a shader that returns `picture(uv)` unchanged. Compare an effect with
+`copy` to isolate its shading cost, or with `plain` to budget the full change.
+
+| Renderer | Physical pixels | Plain | Copy | LCD | CRT | Print |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Metal, virtual Mac | 1152 × 672 | 0.215 ms | 0.232 ms | 0.236 ms | 0.263 ms | 0.280 ms |
+| Metal, virtual Mac | 2304 × 1344 | 0.261 ms | 0.325 ms | 0.379 ms | 0.458 ms | 0.523 ms |
+| Mesa, software | 1152 × 672 | 5.9 ms | 11.4 ms | 14.5 ms | 19.1 ms | 25.5 ms |
+| Mesa, software | 2304 × 1344 | 24.1 ms | 51.0 ms | 55.8 ms | 73.0 ms | 100.6 ms |
+
+Each cell is the median of three run medians. These are **whole offscreen frames**,
+including the wait for completion, after a warm-up frame. They exclude shader loading,
+window presentation and pixel readback. Compare columns within a row: the Metal runs
+predate the retained camera optimizations in 0.2, and the Mesa runs use Oxirea 0.3.0.
+
+The Mac used Apple's paravirtual device on macOS 27.3.1 with Rust 1.100.1 and 301 samples
+per run. Linux used one x86-64 vCPU, llvmpipe (Mesa 25.0.7), Rust 1.101 and 31 samples.
+Measure on the target device before choosing a frame rate. Neither setup predicts iPhone performance.
+
 ## Windowed measurements
 
 These comparisons measure process CPU time, not GPU time or elapsed frame time. The repository
