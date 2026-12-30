@@ -1,6 +1,6 @@
 # Vision and scope
 
-Oxirea connects a game's simulation to a native window. Its two main boundaries are `Frame`,
+Oxirea connects a game's simulation to a native window or browser canvas. Its two main boundaries are `Frame`,
 which gives the game access to the host for one callback, and `Scene`, which the game can
 build, keep, and test independently of that callback.
 
@@ -65,8 +65,9 @@ Call [`run`](../../src/host.rs) on the main thread. On focus loss, Oxirea releas
 and cancels active pointers. Handle `Event::Suspended` and `Event::CloseRequested` in the
 callback if you need to save progress. On iOS, `run` never returns and `Flow::Exit` behaves
 like `Flow::Wait`. On macOS, quitting from the Dock can also terminate the process without
-returning from `run`.
+returning from `run`. In a [browser](../guides/build-for-web.md), `run` returns after startup
+and the browser schedules frames.
 
 `Host::native_view` exposes the platform's `UIView`, `NSView`, or X11 window ID for integrations
-such as a native settings sheet. It returns null on a test stage. Keep platform-specific code
+such as a native settings sheet. It returns null in a browser or test stage. Keep platform-specific code
 outside the simulation so the same rules run in tests.

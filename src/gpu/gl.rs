@@ -1,4 +1,4 @@
-//! Paints with OpenGL ES 3 on Linux.
+//! Paints with OpenGL ES 3 on Linux and WebGL 2 in browsers.
 //!
 //! Textures and targets keep their first row at the top. OpenGL counts window rows from the
 //! bottom, so only the window is flipped, in the vertex shader and the scissor.
@@ -7,12 +7,15 @@
 // current, with objects the same context created. Slices passed to uploads cover the sizes given.
 #![allow(clippy::undocumented_unsafe_blocks)]
 
+#[cfg(target_os = "linux")]
 use super::egl::Context;
 use super::{
     bytes_of, shader_error, Attachment, Backend, BackendError, Batch, Filter, GlyphPage, Instance,
     Kind, Recording, TextureDesc, TextureSlot, Vertex, SAMPLING, SHARED_SHADER,
 };
 use glow::HasContext;
+#[cfg(target_arch = "wasm32")]
+use web_sys::WebGl2RenderingContext as Context;
 
 const PRELUDE: &str = "#version 300 es
 precision highp float;
@@ -137,11 +140,11 @@ struct Texture {
     framebuffer: Option<glow::Framebuffer>,
 }
 
-/// Owns an unshared EGL context. Destroying it releases the remaining GL objects,
-/// including programs and buffers created before a failed setup.
+/// Owns an unshared context. The browser presents its canvas automatically.
 pub(crate) struct Gl {
     gl: glow::Context,
     /// Dropped after `gl`, whose functions belong to it.
+    #[cfg(target_os = "linux")]
     context: Context,
     instances: Program,
     quads: Program,
@@ -154,13 +157,17 @@ pub(crate) struct Gl {
     /// Index buffer capacity in quads.
     indexed: u32,
     longest: u32,
+    #[cfg(target_os = "linux")]
     presents: bool,
 }
 
 impl Gl {
     pub(crate) fn new(context: Context) -> Result<Self, BackendError> {
         unsafe {
+            #[cfg(target_os = "linux")]
             let gl = glow::Context::from_loader_function(|name| context.function(name));
+            #[cfg(target_arch = "wasm32")]
+            let gl = glow::Context::from_webgl2_context(context);
             let vertex = [PRELUDE, SHARED_SHADER, VERTEX_OUT];
             let name = "built into Oxirea";
             let fragment = [PRELUDE, SHARED_SHADER, SAMPLING, FRAGMENT_IN, FRAGMENT].concat();
@@ -192,6 +199,7 @@ impl Gl {
             let glyphs = gl.create_texture().map_err(BackendError)?;
             let mut this = Self {
                 gl,
+                #[cfg(target_os = "linux")]
                 context,
                 instances,
                 quads,
@@ -202,6 +210,7 @@ impl Gl {
                 stream,
                 indexed: 0,
                 longest,
+                #[cfg(target_os = "linux")]
                 presents: false,
             };
             this.replace_glyphs(1)?;
@@ -323,7 +332,7 @@ impl Gl {
     }
 }
 
-#[cfg(all(test, feature = "testkit"))]
+#[cfg(all(test, feature = "testkit", target_os = "linux"))]
 #[test]
 fn rejected_upload_does_not_claim_the_texture_slot() {
     let mut gl = Gl::new(Context::offscreen().unwrap()).unwrap();
@@ -517,6 +526,7 @@ impl Backend for Gl {
         recording: &Recording,
     ) -> Result<bool, BackendError> {
         let framebuffer = match attachment {
+            #[cfg(target_os = "linux")]
             Attachment::Window if !self.context.has_window() => return Ok(false),
             Attachment::Window => None,
             Attachment::Texture(slot) => self.textures[slot as usize]
@@ -588,12 +598,16 @@ impl Backend for Gl {
             }
             self.draw(batch, canvas, params, vertices);
         }
-        self.presents |= attachment == Attachment::Window;
+        #[cfg(target_os = "linux")]
+        if attachment == Attachment::Window {
+            self.presents = true;
+        }
         self.check("painting")?;
         Ok(true)
     }
 
     fn end(&mut self) {
+        #[cfg(target_os = "linux")]
         if std::mem::take(&mut self.presents) {
             self.context.present();
         }

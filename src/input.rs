@@ -128,6 +128,16 @@ macro_rules! keys {
         #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
         #[allow(missing_docs)]
         pub enum Key { $($(#[$meta])* $name),+ }
+
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        impl Key {
+            pub(crate) fn named(name: &str) -> Option<Self> {
+                match name {
+                    $(stringify!($name) => Some(Self::$name),)+
+                    _ => None,
+                }
+            }
+        }
     };
 }
 

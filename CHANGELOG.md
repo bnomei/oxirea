@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0 — 2026-12-30
+
+### Added
+
+- Build a game for `wasm32-unknown-unknown` to run it in a browser with WebGL 2.
+  This experimental platform uses the existing `oxirea::run` callback and needs no
+  feature flag. [Build for the web](docs/guides/build-for-web.md) shows how to make
+  the HTML page and run Pond locally.
+
+### Upgrading from 0.3
+
+Set `oxirea-for-games` to `0.4` in dependencies and dev-dependencies. Native games
+need no code changes or browser tools.
+
 ## 0.3.2 — 2026-12-29
 
 ### Performance

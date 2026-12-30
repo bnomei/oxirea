@@ -1,6 +1,6 @@
 //! Windows, input and frame pacing of each system.
 //!
-//! Each native event loop supplies input and window geometry in points to the
+//! Each event loop supplies input and window geometry in points to the
 //! [`Runner`](crate::host::Runner). After the callback it applies host requests and
 //! follows [`Next`](crate::host::Next) even when no repaint was needed.
 
@@ -12,6 +12,8 @@ mod ios;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod web;
 
 #[cfg(target_os = "ios")]
 pub(crate) use ios::run;
@@ -19,27 +21,31 @@ pub(crate) use ios::run;
 pub(crate) use linux::run;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::run;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) use web::run;
 
 #[cfg(all(feature = "testkit", any(target_os = "macos", target_os = "ios")))]
 pub(crate) use crate::gpu::metal::offscreen;
 #[cfg(all(feature = "testkit", target_os = "linux"))]
 pub(crate) use linux::offscreen;
+#[cfg(all(feature = "testkit", target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) use web::offscreen;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(not(target_os = "ios"))]
 use crate::{Event, MouseButton, Pointer, PointerId, PointerPhase};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(not(target_os = "ios"))]
 use glam::Vec2;
 
 /// Tracks one contact per pressed button. Motion updates every active contact;
 /// without a press, hover and leave use the left button's pointer ID.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(not(target_os = "ios"))]
 #[derive(Default)]
 struct Mouse {
     pressed: Vec<MouseButton>,
     at: Vec2,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(not(target_os = "ios"))]
 impl Mouse {
     fn event(&self, button: MouseButton, phase: PointerPhase) -> Event {
         Event::Pointer(Pointer {

@@ -29,6 +29,8 @@ show the difference between animating geometry and changing sprite frames.
 
 ## Integrate and test a game
 
+- [Build for the web](guides/build-for-web.md) shows how to compile a game to WebAssembly,
+  write its HTML page, and run it locally with WebGL 2.
 - [Vision and scope](concepts/vision-and-scope.md) explains where game state lives, how zones
   track what players see, and how to connect Moirai or Wyrd.
 - [Test a frame without a window](guides/test-a-frame.md) shows how to script input and choose

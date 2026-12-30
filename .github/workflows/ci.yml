@@ -41,6 +41,22 @@ jobs:
       - run: cargo test --all-features --locked
       - run: cargo bench --all-features --locked --no-run
 
+  web:
+    name: WebAssembly (WebGL 2)
+    needs: [fmt]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo clippy --examples --all-features --locked --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo build --examples --locked --target wasm32-unknown-unknown
+
   coverage:
     name: Coverage (every line on Linux) and X11 host
     needs: [fmt]
@@ -106,12 +122,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       # Under exactly the name that `cargo +1.87` looks for, with every target it checks.
-      - run: rustup toolchain install 1.87 --profile minimal --target aarch64-apple-darwin,aarch64-apple-ios
+      - run: rustup toolchain install 1.87 --profile minimal --target aarch64-apple-darwin,aarch64-apple-ios,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: |
-          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin aarch64-apple-ios; do
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin aarch64-apple-ios wasm32-unknown-unknown; do
             cargo +1.87 check --all-features --locked --target "$target"
           done
 

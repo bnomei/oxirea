@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Oxirea</title>
+<style>
+    body { margin: 0; min-height: 100dvh; display: grid; place-items: center;
+           background: #10201f; color: white; font: 1rem system-ui; }
+    canvas { display: block; }
+    output { position: absolute; max-width: 90%; white-space: pre-wrap; background: #10201f; }
+</style>
+<body>
+<output>Loading…</output>
+<script type="module">
+    const status = document.querySelector('output');
+    window.addEventListener('error', event => { status.textContent = event.message; });
+    try {
+        const { default: init } = await import('./game.js');
+        await init();
+        if (document.querySelector('canvas')) status.textContent = '';
+    } catch (error) {
+        status.textContent = String(error);
+    }
+</script>
+</body>
+</html>

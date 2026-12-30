@@ -10,7 +10,8 @@
 [![Buymecoffee](https://flat.badgen.net/badge/icon/donate?icon=buymeacoffee&color=FF813F&label)](https://www.buymeacoffee.com/bnomei)
 
 Oxirea handles windows, input, and 2D rendering for Rust games. Draw sprites, tile maps,
-vector shapes, and text with Metal on iOS and macOS or OpenGL ES on Linux.
+vector shapes, and text with Metal on iOS and macOS, OpenGL ES on Linux, or WebGL 2
+in a [browser](docs/guides/build-for-web.md) (experimental).
 
 [Quickstart](#quickstart) · [Display shaders](#monotron-display-shaders) · [Shapes and sprites](#shapes-and-sprites) · [Palettes and distortion](#palettes-and-distortion) · [Run the examples](#run-the-examples)
 
@@ -32,15 +33,6 @@ cargo new color-switch
 cd color-switch
 cargo add oxirea-for-games \
     --rename oxirea
-```
-
-Monotron requires **Oxirea 0.3 or later**. If Cargo selects an older version, use the
-Git tag instead of the last command:
-
-```bash
-cargo add oxirea-for-games --git \
-    https://github.com/bnomei/oxirea \
-    --tag v0.3.0 --rename oxirea
 ```
 
 ### Draw a panel that responds to a tap
@@ -261,14 +253,17 @@ cargo run --locked --example monochrome # Scroll to aim and tap to invert a one-
 Oxirea supports iOS 14 and later. On an Apple silicon Mac with Xcode and rustup, boot an iOS 16+
 simulator and run [`scripts/run_ios_example.sh pond`](scripts/run_ios_example.sh).
 
+For the web, target `wasm32-unknown-unknown`. No feature flag is needed.
+[Build Pond or make an HTML page for your game](docs/guides/build-for-web.md).
+
 ## Features
 
 Oxirea enables no optional features by default. To enable `testkit` only for tests and examples,
-use the same version or Git source as your regular dependency. For version 0.3 from crates.io:
+use the same version or Git source as your regular dependency. For version 0.4 from crates.io:
 
 ```toml
 [dev-dependencies]
-oxirea = { package = "oxirea-for-games", version = "0.3", features = ["testkit"] }
+oxirea = { package = "oxirea-for-games", version = "0.4", features = ["testkit"] }
 ```
 
 `testkit` exposes the lessons and `testkit::Stage`. Use `Stage::blind` to test rules and input

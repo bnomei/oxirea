@@ -1,8 +1,9 @@
-//! Window management, input, and 2D rendering for games on iOS, macOS, and Linux.
+//! Window management, input, and 2D rendering for games on iOS, macOS, Linux, and the web.
 //!
 //! Call [`run`] on the main thread. The startup closure receives [`Graphics`] and returns a
 //! callback that owns your game state. Each callback receives a [`Frame`] and returns a [`Flow`]
-//! to schedule the next update. Oxirea uses Metal on Apple platforms and OpenGL ES on Linux.
+//! to schedule the next update. Oxirea uses Metal on Apple platforms, OpenGL ES on Linux,
+//! and WebGL 2 in the experimental WebAssembly host.
 //!
 //! # Frame lifecycle
 //!

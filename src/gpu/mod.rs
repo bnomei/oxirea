@@ -10,7 +10,10 @@
 pub(crate) mod blind;
 #[cfg(target_os = "linux")]
 pub(crate) mod egl;
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
 pub(crate) mod gl;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) mod metal;

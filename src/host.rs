@@ -24,7 +24,7 @@ pub struct Config {
     pub(crate) size: Vec2,
     #[cfg_attr(target_os = "ios", allow(dead_code))]
     pub(crate) fullscreen: bool,
-    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    #[cfg_attr(any(target_os = "ios", target_arch = "wasm32"), allow(dead_code))]
     pub(crate) icon: Option<Image>,
 }
 
@@ -244,7 +244,7 @@ impl Host {
 
     /// Returns the host's `NSView` on macOS, `UIView` on iOS, or X11 window ID on Linux.
     /// The host retains ownership. The X11 ID is an integer, not a pointer to dereference.
-    /// A headless test stage returns null.
+    /// Browsers and headless test stages return null.
     pub fn native_view(&self) -> *mut c_void {
         self.view
     }
@@ -286,6 +286,9 @@ impl Error for RunError {
 ///
 /// `start` loads what the game needs and returns the closure that draws each frame. Call `run`
 /// from the main thread.
+///
+/// In a browser, `run` appends a WebGL 2 canvas to the document body and returns after
+/// startup. The browser drives subsequent frames and reports rendering errors to the page.
 ///
 /// On iOS, save on [`Event::Suspended`]: once UIKit takes over, `run` never returns and a
 /// failure ends the app with its message in the crash log. On macOS, save on
