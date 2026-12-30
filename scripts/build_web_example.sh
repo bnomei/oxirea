@@ -10,3 +10,4 @@ cargo build --locked --release --example "$example" --target "$target"
 wasm-bindgen --target web --no-typescript --out-dir "$site" --out-name game \
     "target/$target/release/examples/$example.wasm"
 cp scripts/web.html "$site/index.html"
+cp docs/LICENSE-UNICODE "$site/"

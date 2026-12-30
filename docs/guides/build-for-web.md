@@ -66,6 +66,10 @@ Opening `index.html` directly from disk can block module loading. To host the ga
 serve the entire `dist` directory, including `game.js`, `game_bg.wasm` and `snippets/`.
 Configure the server to send `.wasm` files as `application/wasm`.
 
+When distributing your game, include the notices for its dependencies. The browser
+build uses `unicode-ident` through `wasm-bindgen`. Keep its [Unicode notice](../LICENSE-UNICODE)
+with the game or its documentation.
+
 ## Run Pond from a checkout
 
 After installing the tools, run these commands from the Oxirea repository root:
